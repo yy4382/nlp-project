@@ -20,6 +20,7 @@ const tools = {
   write_workspace_file: '写入文件',
 }
 let workspace
+let workspaceRevision = 0
 let selected
 let submitting = false
 let renderedJobs
@@ -49,17 +50,22 @@ async function api(path, data, raw = false) {
 }
 
 function setWorkspace(data) {
-  if (workspace !== data.workspace) {
+  const changed = workspace !== data.workspace
+  workspace = data.workspace
+  if (changed) {
+    workspaceRevision++
     selected = undefined
     renderedJobs = renderedDetail = undefined
+    showJobs([])
+    showDetail(null)
   }
-  workspace = data.workspace
   $('workspace-state').textContent = workspace ? '已设置' : '未设置'
   $('workspace-state').classList.toggle('ready', Boolean(workspace))
   $('active-workspace').hidden = !workspace
   $('active-workspace').textContent = workspace ?? ''
   $('workspace-path').placeholder = data.current
   $('current-workspace').title = data.current
+  $('clear-workspace').hidden = !workspace
   $('create-job').disabled = !workspace || submitting
 }
 
@@ -69,7 +75,8 @@ function showJobs(jobs) {
   renderedJobs = signature
   $('job-count').textContent = jobs.length
   if (!jobs.length) {
-    $('jobs').replaceChildren(element('p', 'empty', '此工作目录还没有翻译任务。'))
+    const message = workspace ? '此工作目录还没有翻译任务。' : '选择工作目录后，这里会显示任务进度和产物。'
+    $('jobs').replaceChildren(element('p', 'empty', message))
     return
   }
   $('jobs').replaceChildren(...jobs.map(job => {
@@ -138,16 +145,16 @@ function showDetail(job) {
 async function refresh() {
   if (!workspace || refreshing) return
   refreshing = true
-  const root = workspace
+  const revision = workspaceRevision
   try {
     const list = await api('/api/jobs')
-    if (root !== workspace) return
+    if (revision !== workspaceRevision) return
     showJobs(list)
     const id = selected
     const detail = id ? await api('/api/jobs/' + id) : null
-    if (id === selected && root === workspace) showDetail(detail)
+    if (id === selected && revision === workspaceRevision) showDetail(detail)
   } catch (error) {
-    showError(error)
+    if (revision === workspaceRevision) showError(error)
   } finally {
     refreshing = false
   }
@@ -155,12 +162,20 @@ async function refresh() {
 
 async function saveWorkspace(path) {
   showError(null)
-  setWorkspace(await api('/api/workspace', { path }))
-  $('workspace-path').value = ''
+  const buttons = $('workspace-form').querySelectorAll('button')
+  for (const button of buttons) button.disabled = true
+  try {
+    setWorkspace(await api('/api/workspace', { path }))
+    $('workspace-path').value = ''
+    if (path === null) $('workspace-path').focus()
+  } finally {
+    for (const button of buttons) button.disabled = false
+  }
   await refresh()
 }
 
 $('current-workspace').addEventListener('click', () => saveWorkspace('').catch(showError))
+$('clear-workspace').addEventListener('click', () => saveWorkspace(null).catch(showError))
 $('workspace-form').addEventListener('submit', event => {
   event.preventDefault()
   saveWorkspace($('workspace-path').value).catch(showError)
@@ -170,12 +185,15 @@ $('task-form').addEventListener('submit', async event => {
   if (submitting) return
   showError(null)
   submitting = true
+  const revision = workspaceRevision
   $('create-job').disabled = true
   try {
     const job = await api('/api/jobs', { source: $('source').value, template: $('template').value.trim() })
-    selected = job.id
     $('task-form').reset()
-    await refresh()
+    if (revision === workspaceRevision) {
+      selected = job.id
+      await refresh()
+    }
   } catch (error) {
     showError(error)
   } finally {

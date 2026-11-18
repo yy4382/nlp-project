@@ -44,7 +44,7 @@ export async function launchStudio({ port = 0, workspace, settings = settingsFil
   let selected = (await readJson(settings, {})).workspace ?? null
 
   async function choose(path) {
-    const next = await selectWorkspace(path, launchDirectory)
+    const next = path === null ? null : await selectWorkspace(path, launchDirectory)
     await mkdir(dirname(settings), { recursive: true, mode: 0o700 })
     await saveJson(settings, { workspace: next })
     selected = next

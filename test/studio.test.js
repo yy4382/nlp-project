@@ -144,4 +144,10 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   const download = await request(endpoint + '/artifact?path=' + encodeURIComponent(translated))
   assert.equal(await download.text(), '测试学术译稿。')
   assert.ok(detail.artifacts.includes('output/layout-notes.md'))
+
+  assert.equal((await (await request('/api/workspace', { path: null })).json()).workspace, null)
+  assert.equal(JSON.parse(await readFile(settings, 'utf8')).workspace, null)
+  assert.equal((await request('/api/jobs')).status, 409)
+  assert.equal((await (await request('/api/workspace', { path: '' })).json()).workspace, root)
+  assert.equal((await (await request('/api/jobs')).json())[0].id, job.id)
 })
