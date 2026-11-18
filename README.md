@@ -1,60 +1,55 @@
-# Paper Translate 论文翻译
+# Paper Studio
 
-将公开的学术论文 HTML 或本地 HTML / Markdown 文件翻译为简体中文 Markdown，并输出逐块审校记录。项目用于 NLP 课程，重点是术语一致性、结构保留和可追踪的局部修订。
+用 Pi Coding Agent 翻译论文并还原学术排版。主 Agent 调查来源、选择排版路线并检查产物。具体翻译由独立的 Pi 子 Agent 执行。两个角色可使用不同模型，工作台显示委派、工具活动和产物。
 
-## 项目范围
+## 启动
 
-- arXiv ID 或摘要、PDF、HTML 链接统一尝试 arXiv 的 HTML 全文。其他站点使用静态 HTML，并允许指定正文 CSS 选择器。
-- Agent A 提议论文词表并审校译文，Agent B 翻译与局部修订。程序负责获取、解析、索引、校验、导出。
-- 首版输出 Markdown。独立 PDF 解析、LaTeX 源码重编译、术语联网查证和前端属于后续工作。
-
-## 协作入口
-
-实现约定见 [AGENTS.md](AGENTS.md)，课程报告见 [report.md](report.md)。
-
-## 运行
-
-需要 Node.js 22+、npm、Git 和模型 API 凭据。GitHub 仓库采用私有可见性，使用仓库成员的 GitHub 凭据访问。
+需要 Node.js 22.19+。GitHub 私有仓库的成员可以用已配置 Git 凭据的终端运行：
 
 ```bash
-gh auth login --hostname github.com
 gh auth setup-git
-npx --yes --package=git+https://github.com/yy4382/nlp-project.git paper-translate --help
+npx --yes --package=git+https://github.com/yy4382/nlp-project.git#pi-studio paper-translate
 ```
 
-将 DeepSeek 密钥设为当前终端的 `DEEPSEEK_API_KEY` 环境变量，然后运行：
-
-```bash
-npx --yes --package=git+https://github.com/yy4382/nlp-project.git paper-translate https://arxiv.org/abs/2401.04088v1 --out mixtral.zh.md
-```
-
-在本地克隆运行时：
+本地开发：
 
 ```bash
 npm ci
-node bin/paper-translate.js ./paper.html --selector 'main .paper-body' --out paper.zh.md
-node bin/paper-translate.js ./paper.md --out local.zh.md
+npm start
 npm test
 ```
 
-| 环境变量 | 用途 |
+在工作台输入已有的目录路径，或点击「使用当前目录」选择启动命令所在目录。选择会保存到 `~/.config/paper-translate/settings.json`。也可以用 `--workspace <path>` 预选，或用 `--no-open` 只打印本地访问链接。每个任务建立一个 `paper-jobs/<id>/`，执行记录和产物均可在工作台查看。
+
+## 模型和本地工具
+
+Paper Studio 使用 Pi 的凭据和 `models.json`。已在 Pi 中配置默认模型时，可以直接使用。可用以下变量指定两个角色的模型，格式为 `provider/model-id`。翻译子 Agent 缺省时继承主 Agent 的模型。
+
+```bash
+export PAPER_AGENT_COORDINATOR_MODEL='provider/coordinator-model'
+export PAPER_AGENT_TRANSLATOR_MODEL='provider/translator-model'
+```
+
+PDF 路线需要 Poppler 的 `pdfinfo`、`pdftotext` 和 `pdftohtml`。macOS 可用 `brew install poppler`。使用合成 DNS 代理（如 Surge）且抓取提示没有公开 IP 时，可显式设置 `PAPER_AGENT_SYNTHETIC_DNS=1` 信任系统 DNS 返回的 198.18.0.0/15 代理地址。
+
+编译需要本地 Docker 和包含 `latexmk`、XeLaTeX、中文支持的镜像。可从本仓库构建：
+
+```bash
+docker build -t paper-studio-tex ./tex
+PAPER_AGENT_TEX_IMAGE=paper-studio-tex npm start
+```
+
+编译容器在断网模式下只挂载任务的 TeX 副本。未配置编译环境时，已生成的译稿会保留，任务标记为待排版验收。Pi 会将所读论文片段发给配置的模型服务，会议查询会将用于检索的论文标题发送给 Crossref。
+
+## 两条排版路线
+
+| 输入 | 主 Agent 可以执行的操作 |
 | --- | --- |
-| `DEEPSEEK_API_KEY` | DeepSeek 密钥 |
-| `PAPER_TRANSLATE_API_KEY` | 自定义服务密钥，优先于 DeepSeek 密钥 |
-| `PAPER_TRANSLATE_BASE_URL` | 支持 JSON 模式的兼容 API 的基础地址，程序追加 `/chat/completions` |
-| `PAPER_TRANSLATE_MODEL_A` | 词表和审校模型，默认 `deepseek-flash` |
-| `PAPER_TRANSLATE_MODEL_B` | 翻译和修订模型，默认 `deepseek-flash` |
+| arXiv ID、摘要、PDF 或 HTML 地址 | 获取对应版本的 `/src/`，保留原件，复制 LaTeX 和依赖，委派翻译正文，再从原入口编译 |
+| 公开的直接 PDF 地址 | 保存原 PDF，用 Poppler 提取正文、字体和坐标，按标题查找发表会议，核实并下载官方模板，或按提取到的版式信息重建 TeX |
 
-正文片段会发送给配置的模型服务。
+可以在新建任务时提供官方模板或会议网页。PDF 路线目前以重新排版为目标，扫描版 OCR、图像复位和编译前后版式的自动对比属于后续工作。编译成功表示生成了 PDF，版式仍需对照原件验收。
 
-## 输出和退出码
+`inputs/` 保存原始材料和提取结果，`output/tex/` 是排版工作副本，`output/fragments/` 存放分段译稿，`output/layout-notes.md` 记录所用模板的证据和版式差异。两个角色分别保存 Pi 会话到 `sessions/`，工作台从 `activity.jsonl` 显示工具和委派事件。
 
-写入指定的 Markdown 文件，以及同目录的 `*.review.json`。审校记录含词表、模型、提示词版本、用量、逐项状态和问题原因。可用 `--out` 指定新文件，已存在的输出文件会触发报错。
-
-- `0` 导出完成，待处理片段为零。
-- `1` 抓取、配置、模型请求或写入等执行失败。
-- `2` 导出完成，待处理片段以原文保留，可按 JSON 中的 ID、章节和原因复查。
-
-arXiv 链接需要有对应版本的 HTML 全文。普通网页需在初始 HTML 中提供正文，默认选择 `article`、`main` 或 `body`。Markdown 会经过 HTML 中间层，排版支持常规标题、列表、链接、图片和代码块。LaTeX 转换取决于 MathML 的 TeX 元数据。图片保留链接，复杂表格、跨段公式和内部锚点的渲染取决于源结构及 Markdown 阅读器。
-
-[DeepSeek JSON 模式文档](https://api-docs.deepseek.com/guides/json_mode/) · [npx 命令文档](https://docs.npmjs.com/cli/v7/commands/npx/)
+[协作约定](AGENTS.md) · [课程报告草稿](report.md) · [Pi SDK](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/sdk.md) · [Pi 模型配置](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md)

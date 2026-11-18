@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#fafafa" />
+    <title>Paper Studio</title>
+    <link rel="stylesheet" href="/studio.css" />
+    <script src="/studio.js" type="module"></script>
+  </head>
+  <body>
+    <header class="bar">
+      <div class="bar-inner">
+        <a class="brand" href="/" aria-label="Paper Studio 首页"
+          ><span class="brand-mark" aria-hidden="true"></span>Paper Studio</a
+        >
+        <div class="bar-end">
+          <span class="live-dot"></span>本地工作台<span class="separator"></span
+          ><span>Pi Coding Agent</span>
+        </div>
+      </div>
+    </header>
+    <main>
+      <div class="intro">
+        <div class="breadcrumb">工作台 <span>/</span> 论文翻译</div>
+        <h1>论文翻译</h1>
+        <p>从论文链接到中文译稿，保留学术排版。</p>
+      </div>
+      <div id="global-error" class="notice" role="alert" hidden></div>
+      <div class="dashboard">
+        <div class="main-stack">
+          <section class="panel composer">
+            <div class="panel-head">
+              <h2>新建翻译任务</h2>
+            </div>
+            <form id="task-form">
+              <label for="source">论文链接或 arXiv ID</label>
+              <input
+                id="source"
+                name="source"
+                placeholder="https://arxiv.org/abs/2401.04088v1"
+                spellcheck="false"
+                required
+              />
+              <details class="optional">
+                <summary>添加会议模板链接</summary>
+                <label for="template">官方模板或会议页面</label>
+                <input
+                  id="template"
+                  name="template"
+                  type="url"
+                  placeholder="https://…"
+                />
+              </details>
+              <div class="panel-foot">
+                <span>目标语言 <strong>简体中文</strong></span>
+                <button id="create-job" class="primary" type="submit" disabled>
+                  开始翻译 <span aria-hidden="true">↗</span>
+                </button>
+              </div>
+            </form>
+          </section>
+          <section class="panel queue" aria-labelledby="tasks-title">
+            <div class="panel-head">
+              <h2 id="tasks-title">翻译任务</h2>
+              <span id="job-count" class="count">0</span>
+            </div>
+            <div id="jobs" class="job-list">
+              <p class="empty">选择工作目录后，这里会显示任务进度和产物。</p>
+            </div>
+            <div id="job-detail" hidden></div>
+          </section>
+        </div>
+        <aside class="side-stack">
+          <section class="panel side-panel">
+            <div class="panel-head">
+              <div class="square folder" aria-hidden="true"></div>
+              <h2>工作目录</h2>
+              <span class="workspace-state" id="workspace-state">未设置</span>
+            </div>
+            <div class="side-body">
+              <p id="workspace-copy">
+                选择一个目录。每个任务会在其中创建独立的子文件夹。
+              </p>
+              <p class="path" id="active-workspace" hidden></p>
+              <form id="workspace-form">
+                <label for="workspace-path">目录路径</label>
+                <input
+                  id="workspace-path"
+                  name="workspace"
+                  placeholder="/path/to/workspace"
+                  spellcheck="false"
+                />
+                <div class="workspace-actions">
+                  <button
+                    id="current-workspace"
+                    class="secondary"
+                    type="button"
+                  >
+                    使用当前目录
+                  </button>
+                  <button class="secondary" type="submit">保存</button>
+                </div>
+              </form>
+            </div>
+          </section>
+          <section class="panel side-panel agents">
+            <div class="panel-head">
+              <div class="square circuit" aria-hidden="true"></div>
+              <h2>Agent 分工</h2>
+            </div>
+            <div class="agent-grid">
+              <div class="agent-row">
+                <span class="agent-icon">A</span>
+                <div>
+                  <h3>主 Agent</h3>
+                  <p>发现来源，选择排版路线并编译</p>
+                </div>
+              </div>
+              <div class="agent-row">
+                <span class="agent-icon child">B</span>
+                <div>
+                  <h3>翻译子 Agent</h3>
+                  <p>独立 Pi 会话，翻译指定文件或片段</p>
+                </div>
+              </div>
+            </div>
+          </section>
+        </aside>
+      </div>
+    </main>
+    <footer><span>Paper Studio</span><span>论文翻译 · 课程项目</span></footer>
+  </body>
+</html>

@@ -1,0 +1,147 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import test from 'node:test'
+import { zipSync } from 'fflate'
+import { runJob } from '../src/agent.js'
+import { paperInput, prepareTex, unpack } from '../src/source.js'
+import { launchStudio } from '../src/server.js'
+
+test('preserves arXiv versions and rejects local URLs', () => {
+  assert.deepEqual(paperInput('https://arxiv.org/pdf/2401.04088v2.pdf'), {
+    input: 'https://arxiv.org/pdf/2401.04088v2.pdf', arxiv: '2401.04088v2', url: 'https://arxiv.org/pdf/2401.04088v2',
+  })
+  assert.equal(paperInput('hep-th/9901001').arxiv, 'hep-th/9901001')
+  assert.throws(() => paperInput('http://127.0.0.1/paper.pdf'), /内网/)
+})
+
+test('unpacks nested TeX sources and rejects archive traversal', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'studio-archive-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const cwd = await realpath(root)
+  const source = join(cwd, 'inputs/source')
+  await mkdir(source, { recursive: true })
+  await mkdir(join(cwd, 'output/tex'), { recursive: true })
+  await unpack(Buffer.from(zipSync({ 'paper/main.tex': Buffer.from('\\documentclass{article}') })), source)
+  assert.deepEqual(await prepareTex(cwd, 'source'), ['output/tex/paper/main.tex'])
+  await writeFile(join(cwd, 'output/tex/paper/main.tex'), 'translated')
+  assert.match(await readFile(join(source, 'paper/main.tex'), 'utf8'), /documentclass/)
+  await assert.rejects(prepareTex(cwd, 'source'), /已经存在/)
+  await assert.rejects(unpack(Buffer.from(zipSync({ '../outside.tex': Buffer.from('escaped') })), root), /路径/)
+})
+
+function sendTurn(response, model, action) {
+  const toolCall = action?.tool && { index: 0, id: 'call_' + action.tool, type: 'function',
+    function: { name: action.tool, arguments: JSON.stringify(action.args) } }
+  const event = (delta, finish_reason = null) => ({
+    id: 'one', object: 'chat.completion.chunk', model,
+    choices: [{ index: 0, delta, finish_reason }],
+  })
+  response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+  for (const frame of [
+    event({ role: 'assistant' }),
+    event(toolCall ? { tool_calls: [toolCall] } : { content: action?.text ?? '完成' }),
+    event({}, toolCall ? 'tool_calls' : 'stop'),
+  ]) response.write('data: ' + JSON.stringify(frame) + '\n\n')
+  response.end('data: [DONE]\n\n')
+}
+
+test('Studio routes translation through a separate real Pi SDK session', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'paper-studio-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const mockCalls = []
+  const file = 'inputs/pdf/text.txt'
+  const translated = 'output/fragments/part.md'
+  const fake = createServer(async (request, response) => {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    const state = JSON.parse(Buffer.concat(chunks))
+    const names = state.tools?.map(tool => tool.function.name) ?? []
+    const turns = state.messages.filter(item => item.role === 'tool').length
+    mockCalls.push({ model: state.model, turns, names, messages: state.messages })
+    const action = state.model === 'mock-lead' ? [
+      { tool: 'translate_with_subagent', args: { input: file, output: translated, task: 'Translate this text.' } },
+      { tool: 'write_workspace_file', args: { path: 'output/layout-notes.md', content: '测试版式记录' } },
+      { text: '译稿已保存。' },
+    ][turns] : [
+      { tool: 'read_workspace_file', args: { path: file } },
+      { tool: 'write_workspace_file', args: { path: translated, content: '测试学术译稿。' } },
+      { text: '完成翻译。' },
+    ][turns]
+    sendTurn(response, state.model, action)
+  })
+  fake.listen(0, '127.0.0.1')
+  await once(fake, 'listening')
+  t.after(() => { fake.closeAllConnections(); fake.close() })
+  const fakeDir = join(root, 'pi')
+  await mkdir(fakeDir)
+  await writeFile(join(fakeDir, 'models.json'), JSON.stringify({
+    providers: { example: {
+      baseUrl: 'http://127.0.0.1:' + fake.address().port + '/v1',
+      api: 'openai-completions', apiKey: 'mock',
+      models: [{ id: 'mock-lead' }, { id: 'mock-translator' }],
+    } },
+  }))
+  t.mock.method(process, 'cwd', () => root)
+  const env = {
+    PI_CODING_AGENT_DIR: fakeDir,
+    PAPER_AGENT_COORDINATOR_MODEL: 'example/mock-lead',
+    PAPER_AGENT_TRANSLATOR_MODEL: 'example/mock-translator',
+  }
+  for (const [key, value] of Object.entries(env)) {
+    const previous = process.env[key]
+    process.env[key] = value
+    t.after(() => {
+      if (previous === undefined) delete process.env[key]
+      else process.env[key] = previous
+    })
+  }
+  const settings = join(root, 'settings.json')
+  const studio = await launchStudio({
+    settings,
+    async run(job, paper) {
+      await writeFile(join(job.cwd, file), 'An academic translation test.')
+      await runJob(job, paper)
+    },
+  })
+  t.after(() => { studio.server.closeAllConnections(); studio.server.close() })
+  const origin = new URL(studio.url).origin
+  const request = (path, input) => fetch(origin + path, {
+    method: input ? 'POST' : 'GET',
+    headers: { 'x-paper-session': studio.token, ...(input && { 'content-type': 'application/json' }) },
+    ...(input && { body: JSON.stringify(input) }),
+  })
+
+  assert.match(await (await fetch(origin)).text(), /Paper Studio/)
+  assert.equal((await fetch(origin + '/api/workspace')).status, 403)
+  assert.equal((await (await request('/api/workspace')).json()).workspace, null)
+  assert.equal((await (await request('/api/workspace', { path: '' })).json()).workspace, root)
+  assert.equal(JSON.parse(await readFile(settings, 'utf8')).workspace, root)
+  const response = await request('/api/jobs', { source: 'https://example.org/paper.pdf' })
+  assert.equal(response.status, 202)
+  const job = await response.json()
+  const endpoint = '/api/jobs/' + job.id
+  let detail
+  for (let count = 0; count < 120; count++) {
+    detail = await (await request(endpoint)).json()
+    if (detail.status !== 'running') break
+    await delay(100)
+  }
+  assert.equal(detail.status, 'review', JSON.stringify(detail))
+  assert.equal(detail.delegated, 1)
+  assert.equal(detail.cwd, join(root, 'paper-jobs', job.id))
+  assert.ok(detail.activity.some(entry => entry.agent === '翻译子 Agent' && entry.kind === 'done'))
+  assert.ok(mockCalls.find(call => call.model === 'mock-lead')?.names.includes('translate_with_subagent'))
+  assert.deepEqual(mockCalls.find(call => call.model === 'mock-translator')?.names.sort(),
+    ['read_workspace_file', 'write_workspace_file'])
+  assert.match(JSON.stringify(mockCalls), /An academic translation test/)
+  assert.equal((await readdir(join(job.cwd, 'sessions/coordinator'))).length, 1)
+  assert.equal((await readdir(join(job.cwd, 'sessions/translator'))).length, 1)
+  const download = await request(endpoint + '/artifact?path=' + encodeURIComponent(translated))
+  assert.equal(await download.text(), '测试学术译稿。')
+  assert.ok(detail.artifacts.includes('output/layout-notes.md'))
+})
