@@ -20,7 +20,7 @@ npm run check
 npm test
 ```
 
-在工作台输入目录路径，或点击「使用当前目录」选择启动命令所在目录。保存时会创建缺失的目录及其父目录。选择会保存到 `~/.config/paper-translate/settings.json`。点击「取消选择」可清空当前设置。重新选回原目录即可查看已有任务。也可以用 `--workspace <path>` 预选，或用 `--no-open` 只打印本地访问链接。每个任务建立一个 `paper-jobs/<id>/`，执行记录和产物均可在工作台查看。
+在工作台输入目录路径，或点击「使用当前目录」选择启动命令所在目录。保存时会创建缺失的目录及其父目录。选择保留在当前运行会话里。点击「取消选择」可清空。每次重启后可重新选择，或用 `--workspace <path>` 预选原目录，或用 `--no-open` 只打印本地访问链接。每个任务建立一个 `paper-jobs/<id>/`，执行记录和产物均可在工作台查看。
 
 `npm run dev` 启动 TypeScript 后端和支持热更新的 Vite 工作台。发布构建用 `npm run build`，再用 `npm start -- --no-open` 验证构建产物。后端使用 Fastify 和 tsdown，前端使用 React、TanStack Query、Tailwind CSS 和 shadcn/ui 的 Base UI 组件。
 
@@ -28,14 +28,14 @@ npm test
 
 本地运行时，`npm run dev` 和 `npm start` 会读取项目目录里的 `.env`。在其中设置 `DEEPSEEK_API_KEY` 后，两个角色默认使用 `deepseek/deepseek-flash`。通过 npx 运行时，在启动终端中设置环境变量。
 
-Paper Studio 的 Pi 配置目录是 `~/.config/paper-translate/pi/`，可用 `PAPER_AGENT_PI_DIR` 指定。要使用自定义模型或持久凭据，在该目录放置独立的 `models.json`、`auth.json` 和 `settings.json`。个人 Pi 的配置路径独立。可用以下环境变量覆盖两个角色的模型，格式为 `provider/model-id`。翻译子 Agent 缺省时继承主 Agent 的模型。
+Paper Studio 在各工作目录的 `paper-jobs/.pi/` 下使用独立的 Pi 配置。要使用自定义模型或持久凭据，在该目录放置独立的 `models.json`、`auth.json` 和 `settings.json`。个人 Pi 的配置路径独立。可用以下环境变量覆盖两个角色的模型，格式为 `provider/model-id`。翻译子 Agent 缺省时继承主 Agent 的模型。
 
 ```bash
 export PAPER_AGENT_COORDINATOR_MODEL='provider/coordinator-model'
 export PAPER_AGENT_TRANSLATOR_MODEL='provider/translator-model'
 ```
 
-PDF 路线需要 Poppler 的 `pdfinfo`、`pdftotext` 和 `pdftohtml`。macOS 可用 `brew install poppler`。使用合成 DNS 代理（如 Surge）且抓取提示没有公开 IP 时，可显式设置 `PAPER_AGENT_SYNTHETIC_DNS=1` 信任系统 DNS 返回的 198.18.0.0/15 代理地址。
+PDF 路线需要 Poppler 的 `pdfinfo`、`pdftotext` 和 `pdftohtml`。macOS 可用 `brew install poppler`。HTTPS 域名下载兼容 Surge 等代理返回的 `198.18.0.0/15` 合成 DNS 地址，并保留 TLS 主机名校验。
 
 编译需要本地 Docker 和包含 `latexmk`、XeLaTeX、中文支持的镜像。可从本仓库构建：
 

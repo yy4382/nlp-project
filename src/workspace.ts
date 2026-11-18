@@ -6,8 +6,7 @@ import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile, rename } fr
 import { hasErrorCode } from './errors.ts'
 import type { Job } from './contracts.ts'
 
-export const settingsFile = process.env.PAPER_AGENT_SETTINGS ||
-  join(homedir(), '.config', 'paper-translate', 'settings.json')
+export const piProfilePath = 'paper-jobs/.pi'
 
 export async function readJson(file: string, fallback?: unknown): Promise<unknown> {
   try {
@@ -24,14 +23,14 @@ export async function saveJson(file: string, data: unknown) {
   await rename(temporary, file)
 }
 
-export async function selectWorkspace(input: string, cwd = process.cwd(), { create = true } = {}) {
+export async function selectWorkspace(input: string, cwd = process.cwd()) {
   if (typeof input !== 'string') throw new Error('请输入工作目录。')
   const candidate = input.trim()
   const expanded = candidate === '~' ? homedir()
     : candidate.startsWith('~/') ? join(homedir(), candidate.slice(2)) : candidate
   const target = resolve(cwd, expanded || '.')
   const workspace = await realpath(target).catch(async error => {
-    if (!hasErrorCode(error, 'ENOENT') || !create) throw error
+    if (!hasErrorCode(error, 'ENOENT')) throw error
     await mkdir(target, { recursive: true, mode: 0o700 })
     return realpath(target)
   })

@@ -29,29 +29,33 @@ function isSyntheticDnsIp(address: string) {
   return ip.kind() === 'ipv4' && ip.match(ipaddr.parse('198.18.0.0'), 15)
 }
 
-function proxyDnsIp(address: string) {
-  return process.env.PAPER_AGENT_SYNTHETIC_DNS === '1' && isSyntheticDnsIp(address)
+function downloadAgent(https: boolean) {
+  return new Agent({
+    connect: {
+      lookup(host, options, callback) {
+        const name = host.toLowerCase().replace(/\.$/, '')
+        // Fake-IP proxies map the socket back to the DNS name. HTTPS still verifies that name.
+        const allowSynthetic = https && name.includes('.') && !/\.(?:local|localhost)$/.test(name)
+        lookup(host, { ...options, all: true }, (error, addresses) => {
+          if (error) return callback(error, '', 0)
+          const reachable = addresses.filter(({ address }) => publicIp(address) ||
+            (allowSynthetic && isSyntheticDnsIp(address)))
+          if (!reachable.length) {
+            const detail = !https && addresses.some(({ address }) => isSyntheticDnsIp(address))
+              ? '系统代理为此 HTTP 链接返回了合成地址。请使用 HTTPS 链接。'
+              : '地址没有公开 IP。'
+            return callback(new Error(detail), '', 0)
+          }
+          if (options.all) return callback(null, reachable)
+          callback(null, reachable[0].address, reachable[0].family)
+        })
+      },
+    },
+  })
 }
 
-const dispatcher = new Agent({
-  connect: {
-    lookup(host, options, callback) {
-      lookup(host, { ...options, all: true }, (error, addresses) => {
-        if (error) return callback(error, '', 0)
-        const reachable = addresses.filter(item => publicIp(item.address) || proxyDnsIp(item.address))
-        if (!reachable.length) {
-          const synthetic = addresses.some(item => isSyntheticDnsIp(item.address))
-          const detail = synthetic
-            ? '系统 DNS 返回了合成代理地址。若你信任当前代理，可设置 PAPER_AGENT_SYNTHETIC_DNS=1 后重启。'
-            : '地址没有公开 IP。'
-          return callback(new Error(detail), '', 0)
-        }
-        if (options.all) return callback(null, reachable)
-        callback(null, reachable[0].address, reachable[0].family)
-      })
-    },
-  },
-})
+const httpDownloads = downloadAgent(false)
+const httpsDownloads = downloadAgent(true)
 
 export function paperInput(value: string) {
   if (typeof value !== 'string' || !value.trim() || value.length > 1600) throw new Error('请输入论文网址或 arXiv ID。')
@@ -79,7 +83,8 @@ async function download(input: string, limit = sizeLimit, signal?: AbortSignal) 
   const timeout = AbortSignal.timeout(40_000)
   for (let hop = 0; hop < 6; hop++) {
     const response = await fetch(url, {
-      dispatcher, redirect: 'manual', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      dispatcher: url.protocol === 'https:' ? httpsDownloads : httpDownloads,
+      redirect: 'manual', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: { 'user-agent': 'PaperTranslateAgent/0.2 (academic paper translation)' },
     }).catch(error => { throw new Error('无法访问 ' + url.hostname + '：' + (errorMessage(error instanceof Error ? error.cause ?? error : error))) })
     const location = response.headers.get('location')

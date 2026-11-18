@@ -10,6 +10,7 @@ import { zipSync } from 'fflate'
 import { z } from 'zod'
 import { jobDetailSchema, jobSchema } from '../src/contracts.ts'
 import { loadPaperModels } from '../src/pi-profile.ts'
+import { piProfilePath, selectWorkspace } from '../src/workspace.ts'
 import { runJob } from '../src/agent.ts'
 import { paperInput, prepareTex, unpack } from '../src/source.ts'
 import { launchStudio } from '../src/server.ts'
@@ -20,6 +21,7 @@ test('preserves arXiv versions and rejects local URLs', () => {
   })
   assert.equal(paperInput('hep-th/9901001').arxiv, 'hep-th/9901001')
   assert.throws(() => paperInput('http://127.0.0.1/paper.pdf'), /内网/)
+  assert.throws(() => paperInput('https://198.18.4.196/paper.pdf'), /内网/)
 })
 
 test('unpacks nested TeX sources and rejects archive traversal', async t => {
@@ -93,8 +95,8 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   fake.listen(0, '127.0.0.1')
   await once(fake, 'listening')
   t.after(() => { fake.closeAllConnections(); fake.close() })
-  const fakeDir = join(root, 'pi')
-  await mkdir(fakeDir)
+  const fakeDir = join(root, piProfilePath)
+  await mkdir(fakeDir, { recursive: true })
   const address = fake.address()
   assert.ok(address && typeof address !== 'string')
   await writeFile(join(fakeDir, 'models.json'), JSON.stringify({
@@ -106,7 +108,6 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   }))
   t.mock.method(process, 'cwd', () => root)
   const env = {
-    PAPER_AGENT_PI_DIR: fakeDir,
     PAPER_AGENT_COORDINATOR_MODEL: 'example/mock-lead',
     PAPER_AGENT_TRANSLATOR_MODEL: 'example/mock-translator',
   }
@@ -118,13 +119,11 @@ test('Studio routes translation through a separate real Pi SDK session', async t
       else process.env[key] = previous
     })
   }
-  const settings = join(root, 'settings.json')
   const studio = await launchStudio({
-    settings,
     serveFrontend: false,
-    async run(job, paper) {
+    async run(job, paper, workspace) {
       await writeFile(join(job.cwd, file), 'An academic translation test.')
-      await runJob(job, paper)
+      await runJob(job, paper, workspace)
     },
   })
   t.after(() => { studio.server.closeAllConnections(); return studio.close() })
@@ -138,7 +137,7 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   assert.equal((await fetch(origin + '/api/workspace')).status, 403)
   assert.equal((await (await request('/api/workspace')).json()).workspace, null)
   assert.equal((await (await request('/api/workspace', { path: '' })).json()).workspace, root)
-  assert.equal(JSON.parse(await readFile(settings, 'utf8')).workspace, root)
+  assert.deepEqual(await readdir(root), ['paper-jobs'])
   const response = await request('/api/jobs', { source: 'https://example.org/paper.pdf' })
   assert.equal(response.status, 202)
   const job = jobSchema.parse(await response.json())
@@ -167,7 +166,6 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   assert.ok(detail.artifacts.includes('output/layout-notes.md'))
 
   assert.equal((await (await request('/api/workspace', { path: null })).json()).workspace, null)
-  assert.equal(JSON.parse(await readFile(settings, 'utf8')).workspace, null)
   assert.equal((await request('/api/jobs')).status, 409)
   assert.equal((await (await request('/api/workspace', { path: '' })).json()).workspace, root)
   assert.equal((await (await request('/api/jobs')).json())[0].id, job.id)
@@ -175,7 +173,7 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   const newWorkspace = join(root, 'new-parent', 'papers')
   assert.equal((await (await request('/api/workspace', { path: newWorkspace })).json()).workspace, newWorkspace)
   assert.deepEqual(await readdir(join(newWorkspace, 'paper-jobs')), [])
-  assert.equal((await request('/api/workspace', { path: settings })).status, 400)
+  assert.equal((await request('/api/workspace', { path: join(fakeDir, 'models.json') })).status, 400)
   assert.equal((await (await request('/api/workspace')).json()).workspace, newWorkspace)
 })
 
@@ -194,9 +192,9 @@ test('the application Pi profile and DeepSeek key take precedence over personal 
     if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR
     else process.env.PI_CODING_AGENT_DIR = previous
   })
-  const profile = join(root, 'paper-pi')
-  const models = await loadPaperModels({
-    PAPER_AGENT_PI_DIR: profile,
+  const workspace = await selectWorkspace(join(root, 'work'))
+  const profile = join(workspace, piProfilePath)
+  const models = await loadPaperModels(workspace, {
     DEEPSEEK_API_KEY: 'fixture-only',
   })
   assert.equal(models.agentDir, profile)

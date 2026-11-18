@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
+import { readFile, readdir, stat } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Fastify from 'fastify'
 import fastifyStatic from '@fastify/static'
@@ -10,9 +10,8 @@ import { runJob } from './agent.ts'
 import { activitySchema, createJobSchema, jobSchema, selectWorkspaceSchema, type Job } from './contracts.ts'
 import { errorMessage, hasErrorCode } from './errors.ts'
 import { paperInput } from './source.ts'
-import { insideExisting, makeJob, readJson, saveJson, selectWorkspace, settingsFile } from './workspace.ts'
+import { insideExisting, makeJob, readJson, saveJson, selectWorkspace } from './workspace.ts'
 
-const settingsSchema = z.object({ workspace: z.string().nullable().optional() })
 const jobParams = z.object({ id: z.uuid() })
 const artifactQuery = z.object({ path: z.string() })
 
@@ -27,36 +26,19 @@ async function activity(cwd: string) {
 interface StudioOptions {
   port?: number
   workspace?: string
-  settings?: string
-  run?: (job: Job, paper: ReturnType<typeof paperInput>) => Promise<unknown>
+  run?: (job: Job, paper: ReturnType<typeof paperInput>, workspace: string) => Promise<unknown>
   dev?: boolean
   serveFrontend?: boolean
 }
 
 export async function launchStudio({
-  port = 0, workspace, settings = settingsFile, run = runJob, dev = false, serveFrontend = true,
+  port = 0, workspace, run = runJob, dev = false, serveFrontend = true,
 }: StudioOptions = {}) {
   const launchDirectory = process.cwd()
   const token = randomBytes(32).toString('hex')
   const tokenBytes = Buffer.from(token)
   const active = new Set<string>()
-  let selected = settingsSchema.parse(await readJson(settings, {})).workspace ?? null
-
-  async function choose(path: string | null) {
-    const next = path === null ? null : await selectWorkspace(path, launchDirectory)
-    await mkdir(dirname(settings), { recursive: true, mode: 0o700 })
-    await saveJson(settings, { workspace: next })
-    selected = next
-  }
-
-  if (workspace !== undefined) await choose(workspace)
-  else if (selected) {
-    try {
-      await selectWorkspace(selected, launchDirectory, { create: false })
-    } catch {
-      selected = null
-    }
-  }
+  let selected = workspace === undefined ? null : await selectWorkspace(workspace, launchDirectory)
 
   const app = Fastify({ bodyLimit: 8192 })
   app.addHook('onRequest', async (_request, reply) => {
@@ -105,7 +87,7 @@ export async function launchStudio({
     api.get('/workspace', async () => ({ workspace: selected, current: launchDirectory }))
     api.post('/workspace', async request => {
       const { path } = selectWorkspaceSchema.parse(request.body)
-      await choose(path)
+      selected = path === null ? null : await selectWorkspace(path, launchDirectory)
       return { workspace: selected, current: launchDirectory }
     })
     api.get('/jobs', async () => {
@@ -128,7 +110,7 @@ export async function launchStudio({
         await saveJson(join(job.cwd, 'job.json'), job)
       }
       active.add(job.id)
-      void Promise.resolve().then(() => run(job, paper)).catch(async error => {
+      void Promise.resolve().then(() => run(job, paper, root)).catch(async error => {
         job.status = 'failed'
         job.error = errorMessage(error)
         await saveJson(join(job.cwd, 'job.json'), job)

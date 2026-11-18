@@ -202,7 +202,7 @@ function coordinatorTools(
   ]
 }
 
-export async function runJob(job: Job, paper: Paper, signal = AbortSignal.timeout(25 * 60_000)) {
+export async function runJob(job: Job, paper: Paper, workspace: string, signal = AbortSignal.timeout(25 * 60_000)) {
   const { cwd } = job
   let logWrites = Promise.resolve()
   let acquisitionError: string | undefined
@@ -217,7 +217,7 @@ export async function runJob(job: Job, paper: Paper, signal = AbortSignal.timeou
   }
   let delegated = 0
   try {
-    const models = await loadPaperModels()
+    const models = await loadPaperModels(workspace)
     const modelName = (model: PaperModels['lead']) => model.provider + '/' + model.id
     const names = { coordinator: modelName(models.lead), translator: modelName(models.translator) }
     job.models = names

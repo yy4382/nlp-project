@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util'
 const help = `Usage: paper-translate [options]
 
 Opens a local Paper Studio powered by Pi Coding Agent.
-On first launch, choose a directory or use the current one.
+Choose a workspace on launch or pass --workspace to reuse one.
 
   --workspace <path>  Select the workspace before launch
   --port <number>     Bind to a specific loopback port
