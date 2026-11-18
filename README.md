@@ -35,7 +35,7 @@ export PAPER_AGENT_COORDINATOR_MODEL='provider/coordinator-model'
 export PAPER_AGENT_TRANSLATOR_MODEL='provider/translator-model'
 ```
 
-PDF 路线需要 Poppler 的 `pdfinfo`、`pdftotext` 和 `pdftohtml`。macOS 可用 `brew install poppler`。HTTPS 域名下载兼容 Surge 等代理返回的 `198.18.0.0/15` 合成 DNS 地址，并保留 TLS 主机名校验。
+PDF 路线需要 Poppler 的 `pdfinfo`、`pdftotext` 和 `pdftohtml`。macOS 可用 `brew install poppler`。下载使用 Node.js 原生 `fetch`。
 
 编译需要本地 Docker 和包含 `latexmk`、XeLaTeX、中文支持的镜像。可从本仓库构建：
 
@@ -51,7 +51,7 @@ PAPER_AGENT_TEX_IMAGE=paper-studio-tex npm start
 | 输入 | 主 Agent 可以执行的操作 |
 | --- | --- |
 | arXiv ID、摘要、PDF 或 HTML 地址 | 获取对应版本的 `/src/`，保留原件，复制 LaTeX 和依赖，委派翻译正文，再从原入口编译 |
-| 公开的直接 PDF 地址 | 保存原 PDF，用 Poppler 提取正文、字体和坐标，按标题查找发表会议，核实并下载官方模板，或按提取到的版式信息重建 TeX |
+| 直接 PDF 地址 | 保存原 PDF，用 Poppler 提取正文、字体和坐标，按标题查找发表会议，核实并下载官方模板，或按提取到的版式信息重建 TeX |
 
 可以在新建任务时提供官方模板或会议网页。PDF 路线目前以重新排版为目标，扫描版 OCR、图像复位和编译前后版式的自动对比属于后续工作。编译成功表示生成了 PDF，版式仍需对照原件验收。
 

@@ -12,16 +12,16 @@ import { jobDetailSchema, jobSchema } from '../src/contracts.ts'
 import { loadPaperModels } from '../src/pi-profile.ts'
 import { piProfilePath, selectWorkspace } from '../src/workspace.ts'
 import { runJob } from '../src/agent.ts'
-import { paperInput, prepareTex, unpack } from '../src/source.ts'
+import { inspectPage, paperInput, prepareTex, unpack } from '../src/source.ts'
 import { launchStudio } from '../src/server.ts'
 
-test('preserves arXiv versions and rejects local URLs', () => {
+test('preserves arXiv versions and accepts HTTP(S) URLs', () => {
   assert.deepEqual(paperInput('https://arxiv.org/pdf/2401.04088v2.pdf'), {
     input: 'https://arxiv.org/pdf/2401.04088v2.pdf', arxiv: '2401.04088v2', url: 'https://arxiv.org/pdf/2401.04088v2',
   })
   assert.equal(paperInput('hep-th/9901001').arxiv, 'hep-th/9901001')
-  assert.throws(() => paperInput('http://127.0.0.1/paper.pdf'), /内网/)
-  assert.throws(() => paperInput('https://198.18.4.196/paper.pdf'), /内网/)
+  assert.equal(paperInput('http://127.0.0.1:8080/paper.pdf').url, 'http://127.0.0.1:8080/paper.pdf')
+  assert.throws(() => paperInput('file:///paper.pdf'), /HTTP/)
 })
 
 test('unpacks nested TeX sources and rejects archive traversal', async t => {
@@ -74,6 +74,14 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   const file = 'inputs/pdf/text.txt'
   const translated = 'output/fragments/part.md'
   const fake = createServer(async (request, response) => {
+    if (request.url === '/publisher') {
+      response.writeHead(302, { Location: '/site/index.html' }).end()
+      return
+    }
+    if (request.url === '/site/index.html') {
+      response.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>Conference</title><a href="template.zip">LaTeX template</a>')
+      return
+    }
     const chunks = []
     for await (const chunk of request) chunks.push(chunk)
     const state = modelRequest.parse(JSON.parse(Buffer.concat(chunks).toString()))
@@ -99,9 +107,13 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   await mkdir(fakeDir, { recursive: true })
   const address = fake.address()
   assert.ok(address && typeof address !== 'string')
+  const baseUrl = 'http://127.0.0.1:' + address.port
+  const page = await inspectPage(baseUrl + '/publisher')
+  assert.equal(page.url, baseUrl + '/site/index.html')
+  assert.equal(page.links[0].url, baseUrl + '/site/template.zip')
   await writeFile(join(fakeDir, 'models.json'), JSON.stringify({
     providers: { example: {
-      baseUrl: 'http://127.0.0.1:' + address.port + '/v1',
+      baseUrl: baseUrl + '/v1',
       api: 'openai-completions', apiKey: 'mock',
       models: [{ id: 'mock-lead' }, { id: 'mock-translator' }],
     } },

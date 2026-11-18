@@ -1,12 +1,12 @@
 import { mkdir } from 'node:fs/promises'
 import { ModelRuntime, SettingsManager } from '@earendil-works/pi-coding-agent'
-import { insideExisting, insideWrite, piProfilePath } from './workspace.ts'
+import { insideWrite, piProfilePath } from './workspace.ts'
 
 const deepseekDefault = 'deepseek/deepseek-flash'
 
 export async function loadPaperModels(workspace: string, env: NodeJS.ProcessEnv = process.env) {
-  await mkdir(await insideWrite(workspace, piProfilePath), { recursive: true, mode: 0o700 })
-  const agentDir = await insideExisting(workspace, piProfilePath)
+  const agentDir = await insideWrite(workspace, piProfilePath)
+  await mkdir(agentDir, { recursive: true, mode: 0o700 })
   const [authPath, modelsPath, modelsStorePath] = await Promise.all([
     insideWrite(agentDir, 'auth.json'), insideWrite(agentDir, 'models.json'), insideWrite(agentDir, 'models-store.json'),
     insideWrite(agentDir, 'settings.json'),

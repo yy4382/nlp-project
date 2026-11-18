@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile, rename } from 'node:fs/promises'
 
 import { hasErrorCode } from './errors.ts'
@@ -24,7 +24,6 @@ export async function saveJson(file: string, data: unknown) {
 }
 
 export async function selectWorkspace(input: string, cwd = process.cwd()) {
-  if (typeof input !== 'string') throw new Error('请输入工作目录。')
   const candidate = input.trim()
   const expanded = candidate === '~' ? homedir()
     : candidate.startsWith('~/') ? join(homedir(), candidate.slice(2)) : candidate
@@ -42,10 +41,10 @@ export async function selectWorkspace(input: string, cwd = process.cwd()) {
 }
 
 export function within(root: string, file: string) {
-  if (typeof file !== 'string' || isAbsolute(file)) throw new Error('需要工作区内的相对路径。')
+  if (isAbsolute(file)) throw new Error('需要工作区内的相对路径。')
   const result = resolve(root, file)
   const part = relative(root, result)
-  if (part === '..' || part.startsWith('../') || part.startsWith('..\\') || isAbsolute(part)) {
+  if (part === '..' || part.startsWith('..' + sep) || isAbsolute(part)) {
     throw new Error('路径超出了任务工作区。')
   }
   return result
@@ -61,15 +60,11 @@ export async function insideWrite(root: string, file: string) {
   const candidate = within(root, file)
   const parent = dirname(candidate)
   if (await realpath(parent) !== parent) throw new Error('写入目录不能经过符号链接。')
-  try {
-    await insideExisting(root, file)
-  } catch (error) {
+  const entry = await lstat(candidate).catch(error => {
     if (!hasErrorCode(error, 'ENOENT')) throw error
-    if (await lstat(candidate).catch(err => {
-      if (!hasErrorCode(err, 'ENOENT')) throw err
-      return null
-    })) throw new Error('无法写入符号链接。')
-  }
+    return null
+  })
+  if (entry?.isSymbolicLink()) throw new Error('无法写入符号链接。')
   return candidate
 }
 
@@ -77,7 +72,6 @@ export async function listFiles(root: string, folder: string) {
   const files: string[] = []
   async function visit(directory: string) {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
-      if (files.length >= 300) return
       const path = join(directory, entry.name)
       if (entry.isDirectory()) await visit(path)
       else if (entry.isFile()) files.push(relative(root, path))

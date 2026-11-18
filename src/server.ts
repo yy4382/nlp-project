@@ -9,7 +9,7 @@ import { z } from 'zod'
 import { runJob } from './agent.ts'
 import { activitySchema, createJobSchema, jobSchema, selectWorkspaceSchema, type Job } from './contracts.ts'
 import { errorMessage, hasErrorCode } from './errors.ts'
-import { paperInput } from './source.ts'
+import { httpUrl, paperInput } from './source.ts'
 import { insideExisting, makeJob, readJson, saveJson, selectWorkspace } from './workspace.ts'
 
 const jobParams = z.object({ id: z.uuid() })
@@ -102,11 +102,10 @@ export async function launchStudio({
       const { source, template } = createJobSchema.parse(request.body)
       const root = activeWorkspace()
       const paper = paperInput(source)
-      const templateHint = template ? paperInput(template) : null
-      if (templateHint?.arxiv) throw new Error('会议模板需要公开网址。')
+      const templateUrl = template ? httpUrl(template).href : undefined
       const job = await makeJob(root, paper.input)
-      if (templateHint) {
-        job.template = templateHint.url
+      if (templateUrl) {
+        job.template = templateUrl
         await saveJson(join(job.cwd, 'job.json'), job)
       }
       active.add(job.id)

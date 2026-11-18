@@ -1,4 +1,3 @@
-import { lookup } from 'node:dns'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
@@ -8,8 +7,6 @@ import { gunzipSync } from 'node:zlib'
 import { load } from 'cheerio'
 import { z } from 'zod'
 import { errorMessage, hasErrorCode } from './errors.ts'
-import { Agent, fetch } from 'undici'
-import ipaddr from 'ipaddr.js'
 import { unzipSync } from 'fflate'
 import * as tar from 'tar'
 import { insideExisting, listFiles, within } from './workspace.ts'
@@ -20,93 +17,43 @@ const arxivHosts = new Set(['arxiv.org', 'www.arxiv.org', 'export.arxiv.org'])
 const sizeLimit = 45 * 1024 * 1024
 const extractedLimit = 120 * 1024 * 1024
 
-function publicIp(address: string) {
-  return ipaddr.process(address).range() === 'unicast'
-}
-
-function isSyntheticDnsIp(address: string) {
-  const ip = ipaddr.process(address)
-  return ip.kind() === 'ipv4' && ip.match(ipaddr.parse('198.18.0.0'), 15)
-}
-
-function downloadAgent(https: boolean) {
-  return new Agent({
-    connect: {
-      lookup(host, options, callback) {
-        const name = host.toLowerCase().replace(/\.$/, '')
-        // Fake-IP proxies map the socket back to the DNS name. HTTPS still verifies that name.
-        const allowSynthetic = https && name.includes('.') && !/\.(?:local|localhost)$/.test(name)
-        lookup(host, { ...options, all: true }, (error, addresses) => {
-          if (error) return callback(error, '', 0)
-          const reachable = addresses.filter(({ address }) => publicIp(address) ||
-            (allowSynthetic && isSyntheticDnsIp(address)))
-          if (!reachable.length) {
-            const detail = !https && addresses.some(({ address }) => isSyntheticDnsIp(address))
-              ? '系统代理为此 HTTP 链接返回了合成地址。请使用 HTTPS 链接。'
-              : '地址没有公开 IP。'
-            return callback(new Error(detail), '', 0)
-          }
-          if (options.all) return callback(null, reachable)
-          callback(null, reachable[0].address, reachable[0].family)
-        })
-      },
-    },
-  })
-}
-
-const httpDownloads = downloadAgent(false)
-const httpsDownloads = downloadAgent(true)
-
 export function paperInput(value: string) {
-  if (typeof value !== 'string' || !value.trim() || value.length > 1600) throw new Error('请输入论文网址或 arXiv ID。')
   const input = value.trim()
   if (arxivPattern.test(input)) return { input, arxiv: input, url: 'https://arxiv.org/pdf/' + input }
-  const url = publicUrl(input)
+  const url = httpUrl(input)
   const id = arxivHosts.has(url.hostname) &&
     url.pathname.match(/^\/(?:abs|pdf|html|src|e-print)\/(.+?)\/?$/)?.[1].replace(/\.pdf$/i, '')
   if (id && arxivPattern.test(id)) return { input, arxiv: id, url: 'https://arxiv.org/pdf/' + id }
   return { input, url: url.href }
 }
 
-function publicUrl(input: string) {
-  const url = URL.canParse(input) && new URL(input)
-  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port) {
-    throw new Error('请输入不带凭据或自定义端口的公开 HTTP(S) 地址。')
+export function httpUrl(input: string) {
+  const url = URL.parse(input)
+  if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
+    throw new Error('请输入 HTTP(S) 链接。')
   }
-  const host = url.hostname.replace(/^\[|\]$/g, '')
-  if (ipaddr.isValid(host) && !publicIp(host)) throw new Error('不允许访问本机或内网地址。')
   return url
 }
 
 async function download(input: string, limit = sizeLimit, signal?: AbortSignal) {
-  let url = publicUrl(input)
   const timeout = AbortSignal.timeout(40_000)
-  for (let hop = 0; hop < 6; hop++) {
-    const response = await fetch(url, {
-      dispatcher: url.protocol === 'https:' ? httpsDownloads : httpDownloads,
-      redirect: 'manual', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      headers: { 'user-agent': 'PaperTranslateAgent/0.2 (academic paper translation)' },
-    }).catch(error => { throw new Error('无法访问 ' + url.hostname + '：' + (errorMessage(error instanceof Error ? error.cause ?? error : error))) })
-    const location = response.headers.get('location')
-    if (response.status >= 300 && response.status < 400 && location) {
-      await response.body?.cancel()
-      url = publicUrl(new URL(location, url).href)
-      continue
-    }
-    if (!response.ok || Number(response.headers.get('content-length')) > limit) {
-      await response.body?.cancel()
-      throw new Error(`下载失败或文件超限（HTTP ${response.status}）。`)
-    }
-    const chunks = []
-    let size = 0
-    for await (const chunk of response.body ?? []) {
+  const response = await fetch(input, {
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  })
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new Error(`下载失败（HTTP ${response.status}）。`)
+  }
+  const chunks: Uint8Array[] = []
+  let size = 0
+  if (response.body) {
+    for await (const chunk of response.body) {
       size += chunk.length
       if (size > limit) throw new Error('下载超出了大小上限。')
       chunks.push(chunk)
     }
-    return { url: url.href, bytes: Buffer.concat(chunks), type: response.headers.get('content-type') ?? '' }
   }
-  throw new Error('下载重定向次数过多。')
+  return { url: response.url, bytes: Buffer.concat(chunks), type: response.headers.get('content-type') ?? '' }
 }
 
 function archivePath(name: string) {
@@ -298,7 +245,7 @@ export async function compileTex(cwd: string, main: string, signal?: AbortSignal
   const tree = await insideExisting(cwd, 'output/tex')
   const entry = await insideExisting(tree, main)
   const name = basename(entry)
-  if (!/^[\p{L}\d_. -]+\.tex$/iu.test(name) || name.startsWith('-')) throw new Error('入口文件必须是普通 .tex 文件。')
+  if (!name.toLowerCase().endsWith('.tex')) throw new Error('入口文件必须是 .tex 文件。')
   const container = 'paper-tex-' + randomUUID()
   const args = [
     'run', '--rm', '--pull=never', '--name', container,
