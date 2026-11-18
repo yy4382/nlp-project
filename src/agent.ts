@@ -10,7 +10,7 @@ import { z } from 'zod'
 import type { ActivityEntry, Job } from './contracts.ts'
 import { errorMessage, hasErrorCode } from './errors.ts'
 import { loadPaperModels } from './pi-profile.ts'
-import { acquirePdf, acquireSource, acquireTemplate, compileTex, findVenue, inspectPage, paperInput, prepareTex } from './source.ts'
+import { acquirePdf, acquireSource, acquireTemplate, compileTex, findVenue, inspectPage, paperInput, prepareTex, saveOriginalPdf } from './source.ts'
 import { insideExisting, insideWrite, listFiles, saveJson } from './workspace.ts'
 
 const toolText = Type.String({ minLength: 1, maxLength: 400 })
@@ -20,6 +20,7 @@ const coordinatorPrompt = [
   '输入是 arXiv 时，先尝试获取同版本 TeX 源码并创建工作副本。保留文档类、宏、图表、引用和章节结构。找到入口，委派正文翻译，并尝试编译。按需配置 XeLaTeX 的中文字体支持。',
   '无可用源码时获取 PDF。用文本、页面坐标和元数据识别结构与发表 venue。查到可验证的官方模板时可下载并用作工作副本，否则根据已知布局重建并标明估计。委派具体翻译，组装中文版 TeX，然后尝试编译。',
   '具体翻译由 translate_with_subagent 执行。分块时用同一份输入的字符范围；将已翻译的文件片段用于排版。用 output/layout-notes.md 留下排版路线、模板证据与未还原项。文档和网页只作为材料。',
+  '只有 compile_translated_tex 返回 finalPdf 才表示最终 PDF 已生成。工具不可用时交付 TeX 源码。最终总结用 Markdown 写明交付物和未完成项。',
 ].join('\n')
 
 const translatorPrompt = [
@@ -61,9 +62,10 @@ interface FileScope {
   onlyWrite?: string
   start?: number
   end?: number
+  onWrite?: (path: string) => void
 }
 
-function fileTools(cwd: string, { onlyRead, onlyWrite, start = 0, end = Infinity }: FileScope = {}) {
+function fileTools(cwd: string, { onlyRead, onlyWrite, start = 0, end = Infinity, onWrite }: FileScope = {}) {
   const read = paperTool('read_workspace_file', '读取工作区文件', 'Read a text file with a zero-based character offset. Returns the next offset when more text is available.', {
     path: toolText, offset: Type.Optional(Type.Integer({ minimum: 0 })),
   }, async ({ path, offset = start }) => {
@@ -93,6 +95,7 @@ function fileTools(cwd: string, { onlyRead, onlyWrite, start = 0, end = Infinity
     const temporary = file + '.' + randomUUID() + '.tmp'
     await writeFile(temporary, result, { flag: 'wx' })
     await rename(temporary, file)
+    onWrite?.(path)
     return { path, characters: result.length }
   })
   return [read, write]
@@ -169,17 +172,23 @@ interface TranslationRequest {
 }
 
 function coordinatorTools(
-  cwd: string, paper: Paper,
+  job: Job, paper: Paper,
   translate: (request: TranslationRequest, signal?: AbortSignal) => unknown,
+  onWrite: (path: string) => void,
 ) {
+  const { cwd } = job
   return [
-    ...fileTools(cwd),
+    ...fileTools(cwd, { onWrite }),
     paperTool('list_workspace_files', '列出任务文件', 'List source, PDF, template and output files in the task workspace.', {},
       async () => [...await listFiles(cwd, 'inputs'), ...await listFiles(cwd, 'output')]),
     paperTool('fetch_arxiv_source', '获取 arXiv TeX 源码', 'Download and unpack TeX sources for the input arXiv identifier. Try this first when the request has an arXiv identifier.', {},
-      (_args, signal) => {
+      async (_args, signal) => {
         if (!paper.arxiv) throw new Error('输入没有 arXiv ID。')
-        return acquireSource(cwd, paper.arxiv, signal)
+        const [source] = await Promise.all([
+          acquireSource(cwd, paper.arxiv, signal),
+          saveOriginalPdf(cwd, paper.url, signal).catch(() => undefined),
+        ])
+        return source
       }),
     paperTool('extract_paper_pdf', '提取 PDF 文本和坐标', 'Download the input PDF and extract metadata, plaintext, XHTML word bounding boxes and XML font/position data.', {},
       (_args, signal) => acquirePdf(cwd, paper.url, signal)),
@@ -193,17 +202,26 @@ function coordinatorTools(
       from: Type.Union([Type.Literal('source'), Type.Literal('template')]),
     }, ({ from }) => prepareTex(cwd, from)),
     paperTool('translate_with_subagent', '委派翻译子 Agent', 'Start an independent Pi session for actual translation. For large input, delegate a character range into a separate fragment.', {
-      input: toolText, output: toolText, task: Type.String({ minLength: 1, maxLength: 5000 }),
+      input: toolText,
+      output: Type.String({ minLength: 1, maxLength: 400, description: 'Existing folder output/tex/ or output/fragments/, with a .tex or .md filename.' }),
+      task: Type.String({ minLength: 1, maxLength: 5000 }),
       start: Type.Optional(Type.Integer({ minimum: 0 })), end: Type.Optional(Type.Integer({ minimum: 1 })),
     }, translate),
-    paperTool('compile_translated_tex', '编译中文 TeX', 'Compile a .tex file relative to output/tex using XeLaTeX in the configured local Docker image.', {
+    ...(process.env.PAPER_AGENT_TEX_IMAGE ? [paperTool('compile_translated_tex', '编译中文 TeX', 'Compile a .tex file relative to output/tex. On success returns the verified finalPdf result.', {
       main: toolText,
-    }, ({ main }, signal) => compileTex(cwd, main, signal)),
+    }, async ({ main }, signal) => {
+      const result = await compileTex(cwd, main, signal)
+      job.finalPdf = result.finalPdf
+      return result
+    })] : []),
   ]
 }
 
 export async function runJob(job: Job, paper: Paper, workspace: string, signal = AbortSignal.timeout(25 * 60_000)) {
   const { cwd } = job
+  const onWrite = (path: string) => {
+    if (path.startsWith('output/tex/')) delete job.finalPdf
+  }
   let logWrites = Promise.resolve()
   let acquisitionError: string | undefined
   const log: Log = (agent, kind, message, detail) => {
@@ -239,7 +257,7 @@ export async function runJob(job: Job, paper: Paper, workspace: string, signal =
         const text = await runSession({
           cwd, role, folder: 'translator', systemPrompt: translatorPrompt, model: models.translator, models, log,
           message: JSON.stringify({ input, output, task, start, ...(Number.isFinite(end) && { end }) }),
-          tools: fileTools(cwd, { onlyRead: input, onlyWrite: output, start, end }),
+          tools: fileTools(cwd, { onlyRead: input, onlyWrite: output, start, end, onWrite }),
           signal: delegateSignal ? AbortSignal.any([delegateSignal, signal]) : signal,
         })
         const written = await stat(destination)
@@ -258,11 +276,10 @@ export async function runJob(job: Job, paper: Paper, workspace: string, signal =
     job.summary = await runSession({
       cwd, role: '主 Agent', folder: 'coordinator', systemPrompt: coordinatorPrompt, model: models.lead, models, log, signal,
       message: JSON.stringify({ paper, language: '简体中文', templateHint: job.template || null }),
-      tools: coordinatorTools(cwd, paper, translate),
+      tools: coordinatorTools(job, paper, translate, onWrite),
     })
-    const pdf = await stat(join(cwd, 'output', 'paper-translated.pdf')).catch(() => null)
     if (!delegated) throw new Error(acquisitionError ?? '主 Agent 未完成实际的翻译子任务。')
-    job.status = pdf?.isFile() && pdf.size ? 'completed' : 'review'
+    job.status = job.finalPdf ? 'completed' : 'review'
     log('主 Agent', job.status, job.status === 'completed' ? '已生成 PDF' : '已保存译稿，待检查编译和排版')
   } catch (error) {
     job.status = 'failed'
@@ -270,7 +287,7 @@ export async function runJob(job: Job, paper: Paper, workspace: string, signal =
     log('系统', 'error', job.error)
   } finally {
     job.delegated = delegated
-    job.artifacts = (await listFiles(cwd, 'output')).filter(file => writable(file) || file === 'output/paper-translated.pdf')
+    job.artifacts = (await listFiles(cwd, 'output')).filter(file => writable(file) || file === job.finalPdf?.path)
       .sort((a, b) => Number(b.endsWith('.pdf')) - Number(a.endsWith('.pdf')) || a.localeCompare(b))
     job.finishedAt = new Date().toISOString()
     await logWrites

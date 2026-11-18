@@ -100,7 +100,10 @@ export function App() {
                 <Input id="template" name="template" type="url" placeholder="https://…" />
               </details>
               <div className="panel-foot">
-                <span>目标语言 <strong>简体中文</strong></span>
+                <span>
+                  目标语言 <strong>简体中文</strong>
+                  {workspaceQuery.data?.pdfCompilerConfigured === false && <small className="compiler-note">PDF 编译未配置，本次可交付 TeX 源码。</small>}
+                </span>
                 <Button id="create-job" className="primary" type="submit" disabled={!workspace || changingWorkspace}>
                   开始翻译 <span aria-hidden="true">↗</span>
                 </Button>

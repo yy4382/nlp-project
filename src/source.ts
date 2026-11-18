@@ -7,9 +7,10 @@ import { gunzipSync } from 'node:zlib'
 import { load } from 'cheerio'
 import { z } from 'zod'
 import { errorMessage, hasErrorCode } from './errors.ts'
+import { finalPdfPath, type Job } from './contracts.ts'
 import { unzipSync } from 'fflate'
 import * as tar from 'tar'
-import { insideExisting, listFiles, within } from './workspace.ts'
+import { insideExisting, insideWrite, listFiles, within } from './workspace.ts'
 
 const exec = promisify(execFile)
 const arxivPattern = /^(?:\d{4}\.\d{4,5}|[a-z][a-z.-]*\/\d{7})(?:v[1-9]\d*)?$/i
@@ -152,14 +153,31 @@ export async function acquireSource(cwd: string, id: string, signal?: AbortSigna
   return { url: origin, files: await listFiles(cwd, 'inputs/source') }
 }
 
-export async function acquirePdf(cwd: string, input: string, signal?: AbortSignal) {
-  const folder = join(cwd, 'inputs/pdf')
-  const file = join(folder, 'original.pdf')
+export async function saveOriginalPdf(cwd: string, input: string, signal?: AbortSignal) {
+  const original = 'inputs/pdf/original.pdf'
+  const saved = await insideExisting(cwd, original).catch(error => {
+    if (!hasErrorCode(error, 'ENOENT')) throw error
+    return null
+  })
+  if (saved) return { file: saved, url: input }
+  const file = await insideWrite(cwd, original)
   const result = await download(input, sizeLimit, signal)
   if (!result.bytes.subarray(0, 1024).includes(Buffer.from('%PDF-'))) {
     throw new Error('当前地址没有直接返回 PDF。请使用 PDF 下载链接。')
   }
-  await writeFile(file, result.bytes)
+  const temporary = file + '.' + randomUUID() + '.tmp'
+  try {
+    await writeFile(temporary, result.bytes)
+    await rename(temporary, file)
+  } finally {
+    await rm(temporary, { force: true })
+  }
+  return { file, url: result.url }
+}
+
+export async function acquirePdf(cwd: string, input: string, signal?: AbortSignal) {
+  const { file, url } = await saveOriginalPdf(cwd, input, signal)
+  const folder = dirname(file)
   const options = { cwd: folder, timeout: 45_000, maxBuffer: 1024 * 1024, signal }
   let metadata
   try {
@@ -175,7 +193,7 @@ export async function acquirePdf(cwd: string, input: string, signal?: AbortSigna
   }
   const text = await readFile(join(folder, 'text.txt'), 'utf8')
   if (!text.trim()) throw new Error('PDF 似乎是扫描版。当前框架没有 OCR。')
-  return { url: result.url, metadata: metadata.slice(0, 5000), files: await listFiles(cwd, 'inputs/pdf') }
+  return { url, metadata: metadata.slice(0, 5000), files: await listFiles(cwd, 'inputs/pdf') }
 }
 
 export async function inspectPage(url: string, signal?: AbortSignal) {
@@ -262,6 +280,9 @@ export async function compileTex(cwd: string, main: string, signal?: AbortSignal
   })
   const pdf = await insideExisting(tree, relative(tree, join(dirname(entry), 'paper-translated.pdf')))
   if (!(await readFile(pdf)).subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new Error('编译没有生成有效 PDF。')
-  await cp(pdf, join(cwd, 'output', 'paper-translated.pdf'))
-  return { pdf: 'output/paper-translated.pdf', log: (stdout + stderr).slice(-1300) }
+  await cp(pdf, await insideWrite(cwd, finalPdfPath))
+  return {
+    finalPdf: { status: 'compiled', path: finalPdfPath } satisfies NonNullable<Job['finalPdf']>,
+    log: (stdout + stderr).slice(-1300),
+  }
 }

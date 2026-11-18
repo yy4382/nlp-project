@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react'
+import { Dialog } from '@base-ui/react/dialog'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import type { Job, JobDetail, JobUsage } from '../../src/contracts.ts'
 import { Badge } from './ui/badge.tsx'
 import { Button } from './ui/button.tsx'
@@ -49,6 +50,37 @@ function Usage({ usage }: { usage: JobUsage }) {
   </dl>
 }
 
+const PdfCompare = lazy(() => import('./pdf-compare.tsx'))
+const MarkdownSummary = lazy(() => import('./markdown-summary.tsx'))
+
+function Summary({ source }: { source: string }) {
+  const [open, setOpen] = useState(false)
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>主 Agent 总结</summary>
+    {open && <Suspense fallback={<p>正在加载总结…</p>}><MarkdownSummary source={source} /></Suspense>}
+  </details>
+}
+
+function PdfActions({ job }: { job: JobDetail }) {
+  const endpoint = '/api/jobs/' + job.id + '/pdf/'
+  const translated = job.finalPdf ? endpoint + 'translated' : undefined
+  return <div className="pdf-actions">
+    {translated && <a className="pdf-download" href={translated + '?download=1'} download>下载最终 PDF ↓</a>}
+    <Dialog.Root>
+      <Dialog.Trigger render={<Button variant="outline" />}>{translated ? '对比原文与译文' : '预览原文 PDF'}</Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="pdf-backdrop" />
+        <Dialog.Popup className="pdf-dialog">
+          <Suspense fallback={<><Dialog.Title>论文 PDF</Dialog.Title><p>正在加载阅读器…</p></>}>
+            <PdfCompare original={endpoint + 'original'} translated={translated} />
+          </Suspense>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+    {!translated && job.status !== 'running' && <small>尚未生成最终 PDF。</small>}
+  </div>
+}
+
 function Activity({ job, download }: { job: JobDetail; download: (id: string, path: string) => void }) {
   const listRef = useRef<HTMLOListElement>(null)
   const count = job.activity.length
@@ -62,8 +94,9 @@ function Activity({ job, download }: { job: JobDetail; download: (id: string, pa
     <p className="detail-path">{job.cwd}</p>
     {job.error && <p className="notice">{job.error}</p>}
     {job.usage && <Usage usage={job.usage} />}
-    {job.artifacts.length > 0 && <div className="artifacts">
-      {job.artifacts.map(path => <Button key={path} className="secondary" variant="outline" onClick={() => download(job.id, path)}>
+    <PdfActions job={job} />
+    {job.artifacts.some(path => path !== job.finalPdf?.path) && <div className="artifacts">
+      {job.artifacts.filter(path => path !== job.finalPdf?.path).map(path => <Button key={path} className="secondary" variant="outline" onClick={() => download(job.id, path)}>
         ↓ {path.replace(/^output\//, '')}
       </Button>)}
     </div>}
@@ -78,7 +111,7 @@ function Activity({ job, download }: { job: JobDetail; download: (id: string, pa
         </span>
       </li>)}
     </ol> : <p>等待 Agent 启动。</p>}
-    {job.summary && <details><summary>主 Agent 总结</summary><p>{job.summary}</p></details>}
+    {job.summary && <Summary source={job.summary} />}
   </>
 }
 

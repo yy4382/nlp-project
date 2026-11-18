@@ -6,14 +6,21 @@ import Fastify from 'fastify'
 import fastifyStatic from '@fastify/static'
 import { z } from 'zod'
 import { runJob } from './agent.ts'
-import { activitySchema, createJobSchema, jobSchema, selectWorkspaceSchema, type Job } from './contracts.ts'
+import { activitySchema, createJobSchema, finalPdfPath, jobSchema, selectWorkspaceSchema, type Job } from './contracts.ts'
 import { errorMessage, hasErrorCode } from './errors.ts'
-import { httpUrl, paperInput } from './source.ts'
+import { httpUrl, paperInput, saveOriginalPdf } from './source.ts'
 import { readJobUsage } from './usage.ts'
 import { insideExisting, makeJob, readJson, saveJson, selectWorkspace } from './workspace.ts'
 
 const jobParams = z.object({ id: z.uuid() })
 const artifactQuery = z.object({ path: z.string() })
+const pdfParams = jobParams.extend({ edition: z.enum(['original', 'translated']) })
+const pdfQuery = z.object({ download: z.literal('1').optional() })
+
+function finalPdfForJob(job: Job): Job['finalPdf'] {
+  return job.finalPdf ?? (job.artifacts.includes(finalPdfPath)
+    ? { status: 'compiled', path: finalPdfPath } : undefined)
+}
 
 async function activity(cwd: string) {
   const contents = await readFile(join(cwd, 'activity.jsonl'), 'utf8').catch(error => {
@@ -56,7 +63,8 @@ export async function launchStudio({
   })
 
   function present(job: Job): Job {
-    return job.status === 'running' && !active.has(job.id) ? { ...job, status: 'interrupted' } : job
+    const status = job.status === 'running' && !active.has(job.id) ? 'interrupted' : job.status
+    return { ...job, status, finalPdf: finalPdfForJob(job) }
   }
   function activeWorkspace() {
     if (!selected) throw Object.assign(new Error('请先选择工作目录。'), { statusCode: 409 })
@@ -72,6 +80,11 @@ export async function launchStudio({
   }
 
   let origin = ''
+  const workspaceState = () => ({
+    workspace: selected,
+    current: launchDirectory,
+    pdfCompilerConfigured: Boolean(process.env.PAPER_AGENT_TEX_IMAGE),
+  })
   await app.register(async api => {
     api.addHook('onRequest', async (request, reply) => {
       if (request.headers.host !== new URL(origin).host ||
@@ -79,11 +92,11 @@ export async function launchStudio({
         return reply.code(403).send({ error: '请从本地工作台访问。' })
       }
     })
-    api.get('/workspace', async () => ({ workspace: selected, current: launchDirectory }))
+    api.get('/workspace', workspaceState)
     api.post('/workspace', async request => {
       const { path } = selectWorkspaceSchema.parse(request.body)
       selected = path === null ? null : await selectWorkspace(path, launchDirectory)
-      return { workspace: selected, current: launchDirectory }
+      return workspaceState()
     })
     api.get('/jobs', async () => {
       const directory = await insideExisting(activeWorkspace(), 'paper-jobs')
@@ -116,6 +129,24 @@ export async function launchStudio({
       if (!found) return reply.code(404).send({ error: '未找到任务。' })
       const [events, usage] = await Promise.all([activity(found.directory), readJobUsage(found.directory)])
       return { ...present(found.job), activity: events, usage }
+    })
+    api.get('/jobs/:id/pdf/:edition', async (request, reply) => {
+      const { id, edition } = pdfParams.parse(request.params)
+      const { download } = pdfQuery.parse(request.query)
+      const found = await findJob(id)
+      if (!found) return reply.code(404).send({ error: '未找到任务。' })
+      const final = finalPdfForJob(found.job)
+      if (edition === 'translated' && !final) return reply.code(404).send({ error: '任务尚未生成最终 PDF。' })
+      const file = edition === 'translated' && final
+        ? await insideExisting(found.directory, final.path)
+        : (await saveOriginalPdf(found.directory, paperInput(found.job.input).url)).file
+      const info = await stat(file)
+      const name = edition === 'translated' ? 'paper-translated.pdf' : 'paper-original.pdf'
+      return reply.headers({
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="${name}"`,
+        'Content-Length': info.size,
+      }).send(createReadStream(file))
     })
     api.get('/jobs/:id/artifact', async (request, reply) => {
       const found = await findJob(jobParams.parse(request.params).id)

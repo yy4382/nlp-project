@@ -8,9 +8,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { zipSync } from 'fflate'
 import { z } from 'zod'
-import { jobDetailSchema, jobSchema } from '../src/contracts.ts'
+import { finalPdfPath, jobDetailSchema, jobSchema } from '../src/contracts.ts'
 import { loadPaperModels } from '../src/pi-profile.ts'
-import { piProfilePath, selectWorkspace } from '../src/workspace.ts'
+import { piProfilePath, saveJson, selectWorkspace } from '../src/workspace.ts'
 import { runJob } from '../src/agent.ts'
 import { inspectPage, paperInput, prepareTex, unpack } from '../src/source.ts'
 import { launchStudio } from '../src/server.ts'
@@ -109,7 +109,13 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   const mockCalls: Array<{ model: string; turns: number; names: string[]; messages: unknown[] }> = []
   const file = 'inputs/pdf/text.txt'
   const translated = 'output/fragments/part.md'
+  const originalPdf = '%PDF-1.7\noriginal fixture'
+  const translatedPdf = '%PDF-1.7\ntranslated fixture'
   const fake = createServer(async (request, response) => {
+    if (request.url === '/original.pdf') {
+      response.writeHead(200, { 'Content-Type': 'application/pdf' }).end(originalPdf)
+      return
+    }
     if (request.url === '/publisher') {
       response.writeHead(302, { Location: '/site/index.html' }).end()
       return
@@ -191,7 +197,7 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   assert.equal((await (await request('/api/workspace')).json()).workspace, null)
   assert.equal((await (await request('/api/workspace', { path: '' })).json()).workspace, root)
   assert.deepEqual(await readdir(root), ['paper-jobs'])
-  const response = await request('/api/jobs', { source: 'https://example.org/paper.pdf' })
+  const response = await request('/api/jobs', { source: baseUrl + '/original.pdf' })
   assert.equal(response.status, 202)
   const job = jobSchema.parse(await response.json())
   const endpoint = '/api/jobs/' + job.id
@@ -222,6 +228,21 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   const download = await request(endpoint + '/artifact?path=' + encodeURIComponent(translated))
   assert.equal(await download.text(), '测试学术译稿。')
   assert.ok(detail.artifacts.includes('output/layout-notes.md'))
+  assert.equal(detail.finalPdf, undefined)
+  assert.equal((await request(endpoint + '/pdf/translated')).status, 404)
+  const original = await request(endpoint + '/pdf/original')
+  assert.match(original.headers.get('content-disposition') ?? '', /^inline/)
+  assert.equal(await original.text(), originalPdf)
+  assert.equal(await readFile(join(job.cwd, 'inputs/pdf/original.pdf'), 'utf8'), originalPdf)
+
+  const finalPdf = { status: 'compiled', path: finalPdfPath } as const
+  await writeFile(join(job.cwd, finalPdf.path), translatedPdf)
+  await saveJson(join(job.cwd, 'job.json'), { ...detail, finalPdf, status: 'completed' })
+  const completed = jobDetailSchema.parse(await (await request(endpoint)).json())
+  assert.deepEqual(completed.finalPdf, finalPdf)
+  const finalDownload = await request(endpoint + '/pdf/translated?download=1')
+  assert.match(finalDownload.headers.get('content-disposition') ?? '', /^attachment/)
+  assert.equal(await finalDownload.text(), translatedPdf)
 
   assert.equal((await (await request('/api/workspace', { path: null })).json()).workspace, null)
   assert.equal((await request('/api/jobs')).status, 409)

@@ -1,6 +1,10 @@
 import { z } from 'zod'
 
-export const workspaceSchema = z.object({ workspace: z.string().nullable(), current: z.string() })
+export const workspaceSchema = z.object({
+  workspace: z.string().nullable(),
+  current: z.string(),
+  pdfCompilerConfigured: z.boolean(),
+})
 export type WorkspaceState = z.infer<typeof workspaceSchema>
 export const selectWorkspaceSchema = z.object({ path: z.string().nullable() })
 export const createJobSchema = z.object({ source: z.string(), template: z.string().optional() })
@@ -15,6 +19,8 @@ export const activitySchema = z.object({
 })
 export type ActivityEntry = z.infer<typeof activitySchema>
 
+export const finalPdfPath = 'output/paper-translated.pdf'
+
 export const jobSchema = z.object({
   id: z.uuid(),
   input: z.string(),
@@ -25,6 +31,7 @@ export const jobSchema = z.object({
   template: z.string().optional(),
   models: z.object({ coordinator: z.string(), translator: z.string() }).optional(),
   summary: z.string().optional(),
+  finalPdf: z.object({ status: z.literal('compiled'), path: z.literal(finalPdfPath) }).optional(),
   error: z.string().optional(),
   delegated: z.number().optional(),
   finishedAt: z.iso.datetime().optional(),
