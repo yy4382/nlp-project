@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import { gunzipSync } from 'node:zlib'
@@ -10,6 +10,7 @@ import { errorMessage, hasErrorCode } from './errors.ts'
 import { finalPdfPath, type Job } from './contracts.ts'
 import { unzipSync } from 'fflate'
 import * as tar from 'tar'
+import type { TexCompiler } from './tex-compiler.ts'
 import { insideExisting, insideWrite, listFiles, within } from './workspace.ts'
 
 const exec = promisify(execFile)
@@ -257,25 +258,49 @@ export async function prepareTex(cwd: string, kind: 'source' | 'template') {
   return listFiles(cwd, 'output/tex')
 }
 
-export async function compileTex(cwd: string, main: string, signal?: AbortSignal) {
-  const image = process.env.PAPER_AGENT_TEX_IMAGE
-  if (!image) throw new Error('尚未配置 PAPER_AGENT_TEX_IMAGE。请交付 TeX 源件供审核。')
+export async function compileTex(cwd: string, main: string, compiler: TexCompiler, signal?: AbortSignal) {
   const tree = await insideExisting(cwd, 'output/tex')
   const entry = await insideExisting(tree, main)
   const name = basename(entry)
   if (!name.toLowerCase().endsWith('.tex')) throw new Error('入口文件必须是 .tex 文件。')
-  const container = 'paper-tex-' + randomUUID()
   const args = [
-    'run', '--rm', '--pull=never', '--name', container,
-    '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-    '--memory', '1g', '--pids-limit', '128', '--read-only', '--tmpfs', '/tmp:size=256m',
-    '--mount', `type=bind,src=${tree},target=/work`,
-    '-e', 'HOME=/tmp', '-w', '/work/' + relative(tree, dirname(entry)), '--entrypoint', 'latexmk',
-    image, '-norc', '-g', '-xelatex', '-latexoption=-no-shell-escape', '-interaction=nonstopmode',
+    '-norc', '-g', '-xelatex', '-latexoption=-no-shell-escape', '-interaction=nonstopmode',
     '-halt-on-error', '-jobname=paper-translated', './' + name,
   ]
-  const { stdout, stderr } = await exec('docker', args, { timeout: 120_000, maxBuffer: 2 * 1024 * 1024, signal }).catch(async error => {
-    await exec('docker', ['rm', '-f', container], { timeout: 10_000 }).catch(() => {})
+  const options = { timeout: 120_000, maxBuffer: 2 * 1024 * 1024, signal }
+  const { stdout, stderr } = await (async () => {
+    if (compiler.kind === 'docker') {
+      const container = 'paper-tex-' + randomUUID()
+      const dockerArgs = [
+        'run', '--rm', '--pull=never', '--name', container,
+        '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+        '--memory', '1g', '--pids-limit', '128', '--read-only', '--tmpfs', '/tmp:size=256m',
+        '--mount', `type=bind,src=${tree},target=/work`,
+        '-e', 'HOME=/tmp', '-w', '/work/' + relative(tree, dirname(entry)), '--entrypoint', 'latexmk',
+        compiler.image, ...args,
+      ]
+      return exec('docker', dockerArgs, options).catch(async error => {
+        await exec('docker', ['rm', '-f', container], { timeout: 10_000 }).catch(() => {})
+        throw error
+      })
+    }
+
+    const scratch = await mkdtemp(join(await insideExisting(cwd, 'output'), '.tex-'))
+    try {
+      return await exec(compiler.latexmk, args, {
+        ...options,
+        cwd: dirname(entry),
+        env: {
+          PATH: compiler.path, LANG: process.env.LANG, LC_ALL: process.env.LC_ALL,
+          TMPDIR: scratch, XDG_CACHE_HOME: scratch,
+          TEXMFHOME: scratch, TEXMFVAR: scratch, TEXMFCONFIG: scratch, TEXMFCACHE: scratch,
+          openin_any: 'p', openout_any: 'p',
+        },
+      })
+    } finally {
+      await rm(scratch, { recursive: true, force: true })
+    }
+  })().catch(error => {
     throw new Error('TeX 编译失败。' + errorMessage(error).slice(-1600))
   })
   const pdf = await insideExisting(tree, relative(tree, join(dirname(entry), 'paper-translated.pdf')))

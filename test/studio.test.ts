@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { zipSync } from 'fflate'
@@ -12,7 +12,8 @@ import { finalPdfPath, jobDetailSchema, jobSchema } from '../src/contracts.ts'
 import { loadPaperModels } from '../src/pi-profile.ts'
 import { piProfilePath, saveJson, selectWorkspace } from '../src/workspace.ts'
 import { runJob } from '../src/agent.ts'
-import { inspectPage, paperInput, prepareTex, unpack } from '../src/source.ts'
+import { compileTex, inspectPage, paperInput, prepareTex, unpack } from '../src/source.ts'
+import { resolveTexCompiler } from '../src/tex-compiler.ts'
 import { launchStudio } from '../src/server.ts'
 import { readJobUsage } from '../src/usage.ts'
 
@@ -103,6 +104,45 @@ function sendTurn(response: ServerResponse, model: string, action?: ModelAction)
   response.end('data: [DONE]\n\n')
 }
 
+test('finds a native TeX compiler and publishes the compiled PDF', { skip: process.platform === 'win32' }, async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'paper-tex-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const bin = join(root, 'bin')
+  const tree = join(root, 'output/tex/nested')
+  await Promise.all([mkdir(bin), mkdir(tree, { recursive: true })])
+  await writeFile(join(tree, 'main paper.tex'), 'Test TeX')
+  await writeFile(join(bin, 'xelatex'), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
+  await writeFile(join(bin, 'latexmk'), [
+    '#!/bin/sh',
+    '[ "$1" = "-norc" ] && [ "$4" = "-latexoption=-no-shell-escape" ] || exit 1',
+    '[ "$8" = "./main paper.tex" ] && [ -f "$8" ] || exit 1',
+    'command -v xelatex >/dev/null || exit 1',
+    '[ -d "$TEXMFVAR" ] && [ "$TEXMFVAR" = "$TMPDIR" ] || exit 1',
+    'printf "%s\\n" "%PDF-1.7" > paper-translated.pdf',
+  ].join('\n'), { mode: 0o700 })
+
+  const env = { PATH: process.env.PATH, PAPER_AGENT_TEX_IMAGE: process.env.PAPER_AGENT_TEX_IMAGE }
+  t.after(() => {
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+  process.env.PATH = [bin, env.PATH].join(delimiter)
+  delete process.env.PAPER_AGENT_TEX_IMAGE
+
+  const compiler = await resolveTexCompiler()
+  assert.equal(compiler?.kind, 'local')
+  assert.equal(compiler.latexmk, join(bin, 'latexmk'))
+  const result = await compileTex(root, 'nested/main paper.tex', compiler)
+  assert.equal(result.finalPdf.path, finalPdfPath)
+  assert.equal(await readFile(join(root, finalPdfPath), 'utf8'), '%PDF-1.7\n')
+  assert.deepEqual((await readdir(join(root, 'output'))).sort(), ['paper-translated.pdf', 'tex'])
+
+  process.env.PAPER_AGENT_TEX_IMAGE = 'paper-studio-tex'
+  assert.deepEqual(await resolveTexCompiler(), { kind: 'docker', image: 'paper-studio-tex' })
+})
+
 test('Studio routes translation through a separate real Pi SDK session', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'paper-studio-')))
   t.after(() => rm(root, { recursive: true, force: true }))
@@ -133,11 +173,15 @@ test('Studio routes translation through a separate real Pi SDK session', async t
     const action = state.model === 'mock-lead' ? [
       { tool: 'fetch_arxiv_source', args: {} },
       { tool: 'translate_with_subagent', args: { input: file, output: translated, task: 'Translate this text.' } },
-      { tool: 'write_workspace_file', args: { path: 'output/layout-notes.md', content: '测试版式记录' } },
+      { tool: 'ls', args: { path: 'output' } },
+      { tool: 'write', args: { path: 'output/layout-notes.md', content: '测试版式记录' } },
+      { tool: 'write', args: { path: '../escaped.md', content: 'outside' } },
+      { tool: 'write', args: { path: 'output/tex/link/nested/escaped.md', content: 'outside' } },
       { text: '译稿已保存。' },
     ][turns] : [
-      { tool: 'read_workspace_file', args: { path: file } },
-      { tool: 'write_workspace_file', args: { path: translated, content: '测试学术译稿。' } },
+      { tool: 'read', args: { path: file, offset: 1, limit: 1 } },
+      { tool: 'write', args: { path: translated, content: 'An “academic” test.' } },
+      { tool: 'edit', args: { path: translated, edits: [{ oldText: 'An "academic" test.', newText: '测试学术译稿。' }] } },
       { text: '完成翻译。' },
     ][turns]
     sendTurn(response, state.model, action)
@@ -180,6 +224,7 @@ test('Studio routes translation through a separate real Pi SDK session', async t
     serveFrontend: false,
     async run(job, paper, workspace) {
       await writeFile(join(job.cwd, file), 'An academic translation test.')
+      await symlink(root, join(job.cwd, 'output/tex/link'))
       await runJob(job, paper, workspace)
     },
   })
@@ -221,8 +266,11 @@ test('Studio routes translation through a separate real Pi SDK session', async t
     entry.message === 'fetch_arxiv_source' && entry.detail?.includes('没有 arXiv ID')))
   assert.ok(mockCalls.find(call => call.model === 'mock-lead')?.names.includes('translate_with_subagent'))
   assert.deepEqual(mockCalls.find(call => call.model === 'mock-translator')?.names.sort(),
-    ['read_workspace_file', 'write_workspace_file'])
+    ['edit', 'read', 'write'])
   assert.match(JSON.stringify(mockCalls), /An academic translation test/)
+  assert.equal(detail.activity.filter(entry => entry.kind === 'error' && entry.message === 'write').length, 2)
+  assert.deepEqual(await readdir(root), ['paper-jobs'])
+  assert.deepEqual(await readdir(join(root, 'paper-jobs')).then(entries => entries.sort()), ['.pi', job.id])
   assert.equal((await readdir(join(job.cwd, 'sessions/coordinator'))).length, 1)
   assert.equal((await readdir(join(job.cwd, 'sessions/translator'))).length, 1)
   const download = await request(endpoint + '/artifact?path=' + encodeURIComponent(translated))

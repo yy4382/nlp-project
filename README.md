@@ -37,14 +37,16 @@ export PAPER_AGENT_TRANSLATOR_MODEL='provider/translator-model'
 
 PDF 路线需要 Poppler 的 `pdfinfo`、`pdftotext` 和 `pdftohtml`。macOS 可用 `brew install poppler`。下载使用 Node.js 原生 `fetch`。
 
-编译需要本地 Docker 和包含 `latexmk`、XeLaTeX、中文支持的镜像。可从本仓库构建：
+工作台自动查找本机的 `latexmk` 和 `xelatex`。macOS 支持 MacTeX 的 `/Library/TeX/texbin`，Linux 支持发行版提供的命令以及 `/usr/local/texlive` 下的独立安装。自定义安装可将命令所在目录加入启动环境的 `PATH`。中文排版还需要 TeX 安装提供相应宏包和字体。
+
+设置 `PAPER_AGENT_TEX_IMAGE` 后优先使用指定的 Docker 镜像。可从本仓库构建：
 
 ```bash
 docker build -t paper-studio-tex ./tex
 PAPER_AGENT_TEX_IMAGE=paper-studio-tex npm start
 ```
 
-编译容器在断网模式下只挂载任务的 TeX 副本。未配置编译环境时，已生成的译稿会保留，任务标记为待排版验收。Pi 会将所读论文片段发给配置的模型服务，会议查询会将用于检索的论文标题发送给 Crossref。
+编译容器在断网模式下只挂载任务的 TeX 副本。未检测到编译环境时，已生成的译稿会保留，任务标记为待排版验收。Pi 会将所读论文片段发给配置的模型服务，会议查询会将用于检索的论文标题发送给 Crossref。
 
 编译成功后，任务详情会显示「下载最终 PDF」以及可独立翻页的原文、译文对比阅读器。已有任务如果尚未缓存原文 PDF，打开预览时会从任务的原始链接下载。主 Agent 的总结以 Markdown 显示，包括表格、列表和代码。
 

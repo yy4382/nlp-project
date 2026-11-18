@@ -6,6 +6,7 @@ import Fastify from 'fastify'
 import fastifyStatic from '@fastify/static'
 import { z } from 'zod'
 import { runJob } from './agent.ts'
+import { resolveTexCompiler } from './tex-compiler.ts'
 import { activitySchema, createJobSchema, finalPdfPath, jobSchema, selectWorkspaceSchema, type Job } from './contracts.ts'
 import { errorMessage, hasErrorCode } from './errors.ts'
 import { httpUrl, paperInput, saveOriginalPdf } from './source.ts'
@@ -80,10 +81,10 @@ export async function launchStudio({
   }
 
   let origin = ''
-  const workspaceState = () => ({
+  const workspaceState = async () => ({
     workspace: selected,
     current: launchDirectory,
-    pdfCompilerConfigured: Boolean(process.env.PAPER_AGENT_TEX_IMAGE),
+    pdfCompilerConfigured: Boolean(await resolveTexCompiler()),
   })
   await app.register(async api => {
     api.addHook('onRequest', async (request, reply) => {
