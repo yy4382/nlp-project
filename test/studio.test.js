@@ -150,4 +150,10 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   assert.equal((await request('/api/jobs')).status, 409)
   assert.equal((await (await request('/api/workspace', { path: '' })).json()).workspace, root)
   assert.equal((await (await request('/api/jobs')).json())[0].id, job.id)
+
+  const newWorkspace = join(root, 'new-parent', 'papers')
+  assert.equal((await (await request('/api/workspace', { path: newWorkspace })).json()).workspace, newWorkspace)
+  assert.deepEqual(await readdir(join(newWorkspace, 'paper-jobs')), [])
+  assert.equal((await request('/api/workspace', { path: settings })).status, 400)
+  assert.equal((await (await request('/api/workspace')).json()).workspace, newWorkspace)
 })

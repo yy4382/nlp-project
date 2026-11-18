@@ -53,7 +53,7 @@ export async function launchStudio({ port = 0, workspace, settings = settingsFil
   if (workspace !== undefined) await choose(workspace)
   else if (selected) {
     try {
-      await selectWorkspace(selected, launchDirectory)
+      await selectWorkspace(selected, launchDirectory, { create: false })
     } catch {
       selected = null
     }

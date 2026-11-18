@@ -21,13 +21,18 @@ export async function saveJson(file, data) {
   await rename(temporary, file)
 }
 
-export async function selectWorkspace(input, cwd = process.cwd()) {
+export async function selectWorkspace(input, cwd = process.cwd(), { create = true } = {}) {
   if (typeof input !== 'string') throw new Error('请输入工作目录。')
   const candidate = input.trim()
   const expanded = candidate === '~' ? homedir()
     : candidate.startsWith('~/') ? join(homedir(), candidate.slice(2)) : candidate
-  const workspace = await realpath(resolve(cwd, expanded || '.'))
-  if (!(await stat(workspace)).isDirectory()) throw new Error('请选择现有目录。')
+  const target = resolve(cwd, expanded || '.')
+  const workspace = await realpath(target).catch(async error => {
+    if (error.code !== 'ENOENT' || !create) throw error
+    await mkdir(target, { recursive: true, mode: 0o700 })
+    return realpath(target)
+  })
+  if (!(await stat(workspace)).isDirectory()) throw new Error('请选择目录路径。')
   const jobs = join(workspace, 'paper-jobs')
   await mkdir(jobs, { recursive: true, mode: 0o700 })
   if (await realpath(jobs) !== jobs) throw new Error('paper-jobs 需要是工作目录内的普通目录。')
