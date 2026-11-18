@@ -1,0 +1,6 @@
+node_modules/
+.env
+.env.*
+*.tgz
+paper.zh.md
+paper.zh.review.json

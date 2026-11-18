@@ -1,0 +1,26 @@
+{
+  "name": "paper-translate-cli",
+  "version": "0.1.0",
+  "description": "Translate academic papers to Chinese Markdown with a review pass",
+  "type": "module",
+  "bin": {
+    "paper-translate": "bin/paper-translate.js"
+  },
+  "files": [
+    "bin",
+    "src"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@mixmark-io/domino": "^2.2.0",
+    "markdown-it": "^15.0.3",
+    "turndown": "^7.2.5",
+    "turndown-plugin-gfm": "^1.0.2"
+  }
+}
