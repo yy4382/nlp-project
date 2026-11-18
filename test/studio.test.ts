@@ -14,6 +14,7 @@ import { piProfilePath, selectWorkspace } from '../src/workspace.ts'
 import { runJob } from '../src/agent.ts'
 import { inspectPage, paperInput, prepareTex, unpack } from '../src/source.ts'
 import { launchStudio } from '../src/server.ts'
+import { readJobUsage } from '../src/usage.ts'
 
 test('preserves arXiv versions and accepts HTTP(S) URLs', () => {
   assert.deepEqual(paperInput('https://arxiv.org/pdf/2401.04088v2.pdf'), {
@@ -37,6 +38,36 @@ test('unpacks nested TeX sources and rejects archive traversal', async t => {
   assert.match(await readFile(join(source, 'paper/main.tex'), 'utf8'), /documentclass/)
   await assert.rejects(prepareTex(cwd, 'source'), /已经存在/)
   await assert.rejects(unpack(Buffer.from(zipSync({ '../outside.tex': Buffer.from('escaped') })), root), /路径/)
+})
+
+test('prices DeepSeek sessions in CNY by model, cache usage, and Beijing billing time', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'studio-deepseek-usage-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const usage = { input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000, cacheWrite: 0, cost: { total: 999 } }
+  const request = (model: string, date: string) => JSON.stringify({
+    type: 'message',
+    message: { role: 'assistant', provider: 'deepseek', model, timestamp: Date.parse(date), usage },
+  })
+  const coordinator = join(cwd, 'sessions/coordinator')
+  const translator = join(cwd, 'sessions/translator')
+  await Promise.all([mkdir(coordinator, { recursive: true }), mkdir(translator, { recursive: true })])
+  await writeFile(join(coordinator, 'pi.jsonl'), [
+    request('deepseek-flash', '2026-11-18T09:00:00+08:00'),
+    request('deepseek-flash', '2026-11-18T12:00:00+08:00'),
+  ].join('\n'))
+  await writeFile(join(translator, 'pi.jsonl'), [
+    request('deepseek-v4-pro', '2026-11-18T14:00:00+08:00'),
+    request('deepseek-v4-pro', '2027-10-01T14:00:00+08:00'),
+    request('deepseek-v4-flash', '2026-11-21T14:00:00+08:00'),
+  ].join('\n'))
+
+  const result = await readJobUsage(cwd)
+  assert.ok(result)
+  assert.equal(result.usdToCny, undefined)
+  assert.equal(result.input, 10_000_000)
+  assert.equal(result.cacheRead, 5_000_000)
+  assert.ok(Math.abs(result.costCny - (10.04 + 5.02 + 36.30 + 18.15 + 5.02)) < 1e-9)
+  assert.equal(result.deepseekCostCny, result.costCny)
 })
 
 interface ModelAction {

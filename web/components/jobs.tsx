@@ -36,9 +36,13 @@ const yuan = new Intl.NumberFormat('zh-CN', {
 })
 
 function Usage({ usage }: { usage: JobUsage }) {
-  const { input, output, cacheRead, cacheWrite, costCny, usdToCny } = usage
+  const { input, output, cacheRead, cacheWrite, costCny, deepseekCostCny, usdToCny } = usage
+  const priceBasis = [
+    deepseekCostCny !== undefined && 'DeepSeek 人民币定价',
+    usdToCny && `1 USD ≈ ${usdToCny} CNY`,
+  ].filter(Boolean).join(' · ')
   return <dl className="job-usage" aria-label="模型用量">
-    <div><dt>费用估算</dt><dd>{costCny > 0 && costCny < 0.0001 ? '< ¥0.0001' : yuan.format(costCny)}</dd><small>1 USD ≈ {usdToCny} CNY</small></div>
+    <div><dt>费用估算</dt><dd>{costCny > 0 && costCny < 0.0001 ? '< ¥0.0001' : yuan.format(costCny)}</dd><small>{priceBasis}</small></div>
     <div><dt>缓存命中率</dt><dd>{input ? percent.format(cacheRead / input) : '—'}</dd><small>读 {tokens.format(cacheRead)} · 写 {tokens.format(cacheWrite)}</small></div>
     <div><dt>输入 Token</dt><dd>{tokens.format(input)}</dd></div>
     <div><dt>输出 Token</dt><dd>{tokens.format(output)}</dd></div>

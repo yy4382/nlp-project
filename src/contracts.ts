@@ -37,7 +37,8 @@ const jobUsageSchema = z.object({
   cacheRead: z.number(),
   cacheWrite: z.number(),
   costCny: z.number(),
-  usdToCny: z.number(),
+  deepseekCostCny: z.number().optional(),
+  usdToCny: z.number().optional(),
 })
 export type JobUsage = z.infer<typeof jobUsageSchema>
 
