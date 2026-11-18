@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import type { Job, JobDetail } from '../../src/contracts.ts'
+import type { Job, JobDetail, JobUsage } from '../../src/contracts.ts'
 import { Badge } from './ui/badge.tsx'
 import { Button } from './ui/button.tsx'
 import { Card } from './ui/card.tsx'
@@ -29,6 +29,22 @@ function Status({ status }: { status: Job['status'] }) {
   return <Badge variant="outline" className={'state ' + status}>{statusLabels[status]}</Badge>
 }
 
+const tokens = new Intl.NumberFormat('zh-CN')
+const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 })
+const yuan = new Intl.NumberFormat('zh-CN', {
+  style: 'currency', currency: 'CNY', minimumFractionDigits: 2, maximumFractionDigits: 4,
+})
+
+function Usage({ usage }: { usage: JobUsage }) {
+  const { input, output, cacheRead, cacheWrite, costCny, usdToCny } = usage
+  return <dl className="job-usage" aria-label="模型用量">
+    <div><dt>费用估算</dt><dd>{costCny > 0 && costCny < 0.0001 ? '< ¥0.0001' : yuan.format(costCny)}</dd><small>1 USD ≈ {usdToCny} CNY</small></div>
+    <div><dt>缓存命中率</dt><dd>{input ? percent.format(cacheRead / input) : '—'}</dd><small>读 {tokens.format(cacheRead)} · 写 {tokens.format(cacheWrite)}</small></div>
+    <div><dt>输入 Token</dt><dd>{tokens.format(input)}</dd></div>
+    <div><dt>输出 Token</dt><dd>{tokens.format(output)}</dd></div>
+  </dl>
+}
+
 function Activity({ job, download }: { job: JobDetail; download: (id: string, path: string) => void }) {
   const listRef = useRef<HTMLOListElement>(null)
   const count = job.activity.length
@@ -41,6 +57,7 @@ function Activity({ job, download }: { job: JobDetail; download: (id: string, pa
     <div className="detail-title"><h3>Agent 活动</h3><Status status={job.status} /></div>
     <p className="detail-path">{job.cwd}</p>
     {job.error && <p className="notice">{job.error}</p>}
+    {job.usage && <Usage usage={job.usage} />}
     {job.artifacts.length > 0 && <div className="artifacts">
       {job.artifacts.map(path => <Button key={path} className="secondary" variant="outline" onClick={() => download(job.id, path)}>
         ↓ {path.replace(/^output\//, '')}

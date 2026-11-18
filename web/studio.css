@@ -627,3 +627,31 @@ footer {
 }
 
 .tool-error { display: block; margin-top: 3px; font-size: 11px; }
+
+.job-usage {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 12px 0;
+  padding: 12px;
+  background: #f8f8f8;
+  border-radius: 8px;
+}
+
+.job-usage dt,
+.job-usage small {
+  color: var(--muted);
+}
+
+.job-usage dd {
+  margin: 2px 0;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 540px) {
+  .job-usage {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

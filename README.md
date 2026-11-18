@@ -20,7 +20,7 @@ npm run check
 npm test
 ```
 
-在工作台输入目录路径，或点击「使用当前目录」选择启动命令所在目录。保存时会创建缺失的目录及其父目录。选择保留在当前运行会话里。点击「取消选择」可清空。每次重启后可重新选择，或用 `--workspace <path>` 预选原目录，或用 `--no-open` 只打印本地访问链接。每个任务建立一个 `paper-jobs/<id>/`，执行记录和产物均可在工作台查看。
+在工作台输入目录路径，或点击「使用当前目录」选择启动命令所在目录。保存时会创建缺失的目录及其父目录。浏览器会记住上次选择的目录，点击「取消选择」会清除记录。重启后请用同一个浏览器访问默认的 `http://127.0.0.1:7367`。指定其他 `--port` 时，浏览器会按地址分别记忆。可用 `--workspace <path>` 为本次启动指定目录，或用 `--no-open` 只打印本地访问地址。每个任务建立一个 `paper-jobs/<id>/`，执行记录和产物均可在工作台查看。
 
 `npm run dev` 启动 TypeScript 后端和支持热更新的 Vite 工作台。发布构建用 `npm run build`，再用 `npm start -- --no-open` 验证构建产物。后端使用 Fastify 和 tsdown，前端使用 React、TanStack Query、Tailwind CSS 和 shadcn/ui 的 Base UI 组件。
 
@@ -56,5 +56,7 @@ PAPER_AGENT_TEX_IMAGE=paper-studio-tex npm start
 可以在新建任务时提供官方模板或会议网页。PDF 路线目前以重新排版为目标，扫描版 OCR、图像复位和编译前后版式的自动对比属于后续工作。编译成功表示生成了 PDF，版式仍需对照原件验收。
 
 `inputs/` 保存原始材料和提取结果，`output/tex/` 是排版工作副本，`output/fragments/` 存放分段译稿，`output/layout-notes.md` 记录所用模板的证据和版式差异。两个角色分别保存 Pi 会话到 `sessions/`，工作台从 `activity.jsonl` 显示工具和委派事件。
+
+任务详情从主、子 Agent 的 Pi 会话汇总 token、缓存命中率和费用。命中率按缓存读取 token 占总输入 token 的比例计算。费用根据 Pi 记录的美元金额换算为人民币，默认估算汇率为 7.2，可用 `PAPER_AGENT_USD_CNY_RATE` 设置。
 
 [协作约定](AGENTS.md) · [课程报告草稿](report.md) · [Pi SDK](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/sdk.md) · [Pi 模型配置](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md)

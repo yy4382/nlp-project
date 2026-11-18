@@ -2,13 +2,15 @@
 import { spawn } from 'node:child_process'
 import { parseArgs } from 'node:util'
 
+const defaultPort = 7367
+
 const help = `Usage: paper-translate [options]
 
 Opens a local Paper Studio powered by Pi Coding Agent.
-Choose a workspace on launch or pass --workspace to reuse one.
+Your browser remembers the last selected workspace.
 
   --workspace <path>  Select the workspace before launch
-  --port <number>     Bind to a specific loopback port
+  --port <number>     Bind to a loopback port (default: ${defaultPort})
   --no-open           Print the URL without opening a browser
   --help, -h          Show help
 `
@@ -25,7 +27,7 @@ async function main() {
     console.log(help)
     return
   }
-  const port = Number(values.port ?? 0)
+  const port = Number(values.port ?? defaultPort)
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('端口应为 0 到 65535。')
   const { launchStudio } = await import('../src/server.ts')
   const studio = await launchStudio({ port, workspace: values.workspace, dev: values.dev })

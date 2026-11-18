@@ -63,6 +63,11 @@ function sendTurn(response: ServerResponse, model: string, action?: ModelAction)
     event({ role: 'assistant' }),
     event(toolCall ? { tool_calls: [toolCall] } : { content: action?.text ?? '完成' }),
     event({}, toolCall ? 'tool_calls' : 'stop'),
+    {
+      ...event({}),
+      choices: [],
+      usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, prompt_tokens_details: { cached_tokens: 40 } },
+    },
   ]) response.write('data: ' + JSON.stringify(frame) + '\n\n')
   response.end('data: [DONE]\n\n')
 }
@@ -115,13 +120,16 @@ test('Studio routes translation through a separate real Pi SDK session', async t
     providers: { example: {
       baseUrl: baseUrl + '/v1',
       api: 'openai-completions', apiKey: 'mock',
-      models: [{ id: 'mock-lead' }, { id: 'mock-translator' }],
+      models: ['mock-lead', 'mock-translator'].map(id => ({
+        id, cost: { input: 2, output: 8, cacheRead: 0.5, cacheWrite: 0 },
+      })),
     } },
   }))
   t.mock.method(process, 'cwd', () => root)
   const env = {
     PAPER_AGENT_COORDINATOR_MODEL: 'example/mock-lead',
     PAPER_AGENT_TRANSLATOR_MODEL: 'example/mock-translator',
+    PAPER_AGENT_USD_CNY_RATE: '7.2',
   }
   for (const [key, value] of Object.entries(env)) {
     const previous = process.env[key]
@@ -142,11 +150,13 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   const origin = new URL(studio.url).origin
   const request = (path: string, input?: object) => fetch(origin + path, {
     method: input ? 'POST' : 'GET',
-    headers: { 'x-paper-session': studio.token, ...(input && { 'content-type': 'application/json' }) },
+    headers: input ? { 'content-type': 'application/json' } : undefined,
     ...(input && { body: JSON.stringify(input) }),
   })
 
-  assert.equal((await fetch(origin + '/api/workspace')).status, 403)
+  assert.equal(new URL(studio.url).hash, '')
+  assert.equal((await fetch(origin + '/api/workspace')).status, 200)
+  assert.equal((await fetch(origin + '/api/workspace', { headers: { Origin: 'https://example.org' } })).status, 403)
   assert.equal((await (await request('/api/workspace')).json()).workspace, null)
   assert.equal((await (await request('/api/workspace', { path: '' })).json()).workspace, root)
   assert.deepEqual(await readdir(root), ['paper-jobs'])
@@ -162,6 +172,11 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   }
   assert.ok(detail)
   assert.equal(detail.status, 'review', JSON.stringify(detail))
+  assert.ok(detail.usage)
+  assert.equal(detail.usage.input, mockCalls.length * 100)
+  assert.equal(detail.usage.output, mockCalls.length * 20)
+  assert.equal(detail.usage.cacheRead, mockCalls.length * 40)
+  assert.ok(Math.abs(detail.usage.costCny - mockCalls.length * 0.0003 * 7.2) < 1e-9)
   assert.equal(detail.delegated, 1)
   assert.equal(detail.cwd, join(root, 'paper-jobs', job.id))
   assert.ok(detail.activity.some(entry => entry.agent === '翻译子 Agent' && entry.kind === 'done'))

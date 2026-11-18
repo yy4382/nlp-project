@@ -30,5 +30,19 @@ export const jobSchema = z.object({
   finishedAt: z.iso.datetime().optional(),
 })
 export type Job = z.infer<typeof jobSchema>
-export const jobDetailSchema = jobSchema.extend({ activity: z.array(activitySchema) })
+
+const jobUsageSchema = z.object({
+  input: z.number(),
+  output: z.number(),
+  cacheRead: z.number(),
+  cacheWrite: z.number(),
+  costCny: z.number(),
+  usdToCny: z.number(),
+})
+export type JobUsage = z.infer<typeof jobUsageSchema>
+
+export const jobDetailSchema = jobSchema.extend({
+  activity: z.array(activitySchema),
+  usage: jobUsageSchema.optional(),
+})
 export type JobDetail = z.infer<typeof jobDetailSchema>

@@ -1,4 +1,3 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
 import { basename, join } from 'node:path'
@@ -10,6 +9,7 @@ import { runJob } from './agent.ts'
 import { activitySchema, createJobSchema, jobSchema, selectWorkspaceSchema, type Job } from './contracts.ts'
 import { errorMessage, hasErrorCode } from './errors.ts'
 import { httpUrl, paperInput } from './source.ts'
+import { readJobUsage } from './usage.ts'
 import { insideExisting, makeJob, readJson, saveJson, selectWorkspace } from './workspace.ts'
 
 const jobParams = z.object({ id: z.uuid() })
@@ -35,8 +35,6 @@ export async function launchStudio({
   port = 0, workspace, run = runJob, dev = false, serveFrontend = true,
 }: StudioOptions = {}) {
   const launchDirectory = process.cwd()
-  const token = randomBytes(32).toString('hex')
-  const tokenBytes = Buffer.from(token)
   const active = new Set<string>()
   let selected = workspace === undefined ? null : await selectWorkspace(workspace, launchDirectory)
 
@@ -76,12 +74,9 @@ export async function launchStudio({
   let origin = ''
   await app.register(async api => {
     api.addHook('onRequest', async (request, reply) => {
-      const header = request.headers['x-paper-session']
-      const supplied = Buffer.from(typeof header === 'string' ? header : '')
       if (request.headers.host !== new URL(origin).host ||
-          (request.headers.origin && request.headers.origin !== origin) ||
-          supplied.length !== tokenBytes.length || !timingSafeEqual(supplied, tokenBytes)) {
-        return reply.code(403).send({ error: '请使用终端生成的工作台链接。' })
+          (request.headers.origin && request.headers.origin !== origin)) {
+        return reply.code(403).send({ error: '请从本地工作台访问。' })
       }
     })
     api.get('/workspace', async () => ({ workspace: selected, current: launchDirectory }))
@@ -119,7 +114,8 @@ export async function launchStudio({
     api.get('/jobs/:id', async (request, reply) => {
       const found = await findJob(jobParams.parse(request.params).id)
       if (!found) return reply.code(404).send({ error: '未找到任务。' })
-      return { ...present(found.job), activity: await activity(found.directory) }
+      const [events, usage] = await Promise.all([activity(found.directory), readJobUsage(found.directory)])
+      return { ...present(found.job), activity: events, usage }
     })
     api.get('/jobs/:id/artifact', async (request, reply) => {
       const found = await findJob(jobParams.parse(request.params).id)
@@ -150,5 +146,5 @@ export async function launchStudio({
   }
 
   origin = await app.listen({ port, host: '127.0.0.1' })
-  return { server: app.server, close: () => app.close(), token, url: origin + '/#' + token }
+  return { server: app.server, close: () => app.close(), url: origin }
 }

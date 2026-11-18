@@ -29,7 +29,7 @@ export function App() {
     refetchInterval: query => query.state.data?.status === 'running' ? jobRefreshMs : false,
   })
   const save = useMutation({
-    mutationFn: api.selectWorkspace,
+    mutationFn: (path: string | null) => api.selectWorkspace(path),
     onSuccess(next, path) {
       select(null)
       client.setQueryData(workspaceKey, next)
