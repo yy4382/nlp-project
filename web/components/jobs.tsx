@@ -1,0 +1,96 @@
+import { useEffect, useRef } from 'react'
+import type { Job, JobDetail } from '../../src/contracts.ts'
+import { Badge } from './ui/badge.tsx'
+import { Button } from './ui/button.tsx'
+import { Card } from './ui/card.tsx'
+
+const statusLabels: Record<Job['status'], string> = {
+  running: '运行中',
+  completed: '已生成 PDF',
+  review: '待排版验收',
+  failed: '失败',
+  interrupted: '已中断',
+}
+const toolLabels: Record<string, string | undefined> = {
+  fetch_arxiv_source: '获取 arXiv TeX 源码',
+  extract_paper_pdf: '提取 PDF 文本和坐标',
+  find_publication_venue: '查询发表会议',
+  inspect_public_page: '查证来源或会议页面',
+  fetch_venue_template: '获取会议 TeX 模板',
+  prepare_tex_workspace: '创建 TeX 工作副本',
+  translate_with_subagent: '委派翻译子 Agent',
+  compile_translated_tex: '编译中文 PDF',
+  list_workspace_files: '列出任务文件',
+  read_workspace_file: '读取文件',
+  write_workspace_file: '写入文件',
+}
+
+function Status({ status }: { status: Job['status'] }) {
+  return <Badge variant="outline" className={'state ' + status}>{statusLabels[status]}</Badge>
+}
+
+function Activity({ job, download }: { job: JobDetail; download: (id: string, path: string) => void }) {
+  const listRef = useRef<HTMLOListElement>(null)
+  const count = job.activity.length
+  useEffect(() => {
+    const list = listRef.current
+    if (list) list.scrollTop = list.scrollHeight
+  }, [count])
+
+  return <>
+    <div className="detail-title"><h3>Agent 活动</h3><Status status={job.status} /></div>
+    <p className="detail-path">{job.cwd}</p>
+    {job.error && <p className="notice">{job.error}</p>}
+    {job.artifacts.length > 0 && <div className="artifacts">
+      {job.artifacts.map(path => <Button key={path} className="secondary" variant="outline" onClick={() => download(job.id, path)}>
+        ↓ {path.replace(/^output\//, '')}
+      </Button>)}
+    </div>}
+    {count > 0 ? <ol className="detail-log" ref={listRef}>
+      {job.activity.map((entry, index) => <li className={entry.kind === 'error' ? 'error' : undefined} key={entry.at + ':' + index}>
+        <time dateTime={entry.at}>{new Date(entry.at).toLocaleTimeString('en-GB')}</time>
+        <b>{entry.agent}</b>
+        <span>
+          {entry.kind === 'tool_done' && '完成 · '}
+          {toolLabels[entry.message] ?? entry.message}
+          {entry.detail && <small className="tool-error">{entry.detail}</small>}
+        </span>
+      </li>)}
+    </ol> : <p>等待 Agent 启动。</p>}
+    {job.summary && <details><summary>主 Agent 总结</summary><p>{job.summary}</p></details>}
+  </>
+}
+
+interface JobPanelProps {
+  workspace: string | null | undefined
+  jobs: Job[]
+  selected: string | null
+  detail: JobDetail | undefined
+  select: (id: string | null) => void
+  download: (id: string, path: string) => void
+}
+
+export function JobPanel({ workspace, jobs, selected, detail, select, download }: JobPanelProps) {
+  return <Card className="panel queue" role="region" aria-labelledby="tasks-title">
+    <div className="panel-head">
+      <h2 id="tasks-title">翻译任务</h2>
+      <Badge id="job-count" variant="secondary" className="count">{jobs.length}</Badge>
+    </div>
+    <div id="jobs" className="job-list">
+      {jobs.length ? jobs.map(job => <button
+        key={job.id}
+        type="button"
+        className={'job-row' + (selected === job.id ? ' selected' : '')}
+        aria-pressed={selected === job.id}
+        title={job.input}
+        onClick={() => select(selected === job.id ? null : job.id)}
+      >
+        <span className="job-title">{job.input}</span>
+        <Status status={job.status} />
+      </button>) : <p className="empty">
+        {workspace ? '此工作目录还没有翻译任务。' : '选择工作目录后，这里会显示任务进度和产物。'}
+      </p>}
+    </div>
+    <div id="job-detail" hidden={!detail}>{detail && <Activity key={detail.id} job={detail} download={download} />}</div>
+  </Card>
+}

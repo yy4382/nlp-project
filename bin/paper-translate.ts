@@ -18,6 +18,7 @@ async function main() {
     help: { type: 'boolean', short: 'h' },
     workspace: { type: 'string' },
     port: { type: 'string' },
+    dev: { type: 'boolean' },
     'no-open': { type: 'boolean' },
   } })
   if (values.help) {
@@ -26,8 +27,8 @@ async function main() {
   }
   const port = Number(values.port ?? 0)
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('端口应为 0 到 65535。')
-  const { launchStudio } = await import('../src/server.js')
-  const studio = await launchStudio({ port, workspace: values.workspace })
+  const { launchStudio } = await import('../src/server.ts')
+  const studio = await launchStudio({ port, workspace: values.workspace, dev: values.dev })
   console.log('Paper Studio  ' + studio.url)
   if (values['no-open'] || process.platform === 'win32') return
   const browser = spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [studio.url], {
@@ -37,6 +38,6 @@ async function main() {
 }
 
 main().catch(error => {
-  console.error('paper-translate: ' + error.message)
+  console.error('paper-translate: ' + (error instanceof Error ? error.message : String(error)))
   process.exitCode = 1
 })

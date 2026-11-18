@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { zipSync } from 'fflate'
-import { runJob } from '../src/agent.js'
-import { paperInput, prepareTex, unpack } from '../src/source.js'
-import { launchStudio } from '../src/server.js'
+import { z } from 'zod'
+import { jobDetailSchema, jobSchema } from '../src/contracts.ts'
+import { loadPaperModels } from '../src/pi-profile.ts'
+import { runJob } from '../src/agent.ts'
+import { paperInput, prepareTex, unpack } from '../src/source.ts'
+import { launchStudio } from '../src/server.ts'
 
 test('preserves arXiv versions and rejects local URLs', () => {
   assert.deepEqual(paperInput('https://arxiv.org/pdf/2401.04088v2.pdf'), {
@@ -34,10 +37,22 @@ test('unpacks nested TeX sources and rejects archive traversal', async t => {
   await assert.rejects(unpack(Buffer.from(zipSync({ '../outside.tex': Buffer.from('escaped') })), root), /路径/)
 })
 
-function sendTurn(response, model, action) {
+interface ModelAction {
+  tool?: string
+  args?: object
+  text?: string
+}
+
+const modelRequest = z.object({
+  model: z.string(),
+  tools: z.array(z.object({ function: z.object({ name: z.string() }) })).optional(),
+  messages: z.array(z.object({ role: z.string() }).passthrough()),
+})
+
+function sendTurn(response: ServerResponse, model: string, action?: ModelAction) {
   const toolCall = action?.tool && { index: 0, id: 'call_' + action.tool, type: 'function',
     function: { name: action.tool, arguments: JSON.stringify(action.args) } }
-  const event = (delta, finish_reason = null) => ({
+  const event = (delta: object, finish_reason: string | null = null) => ({
     id: 'one', object: 'chat.completion.chunk', model,
     choices: [{ index: 0, delta, finish_reason }],
   })
@@ -53,17 +68,18 @@ function sendTurn(response, model, action) {
 test('Studio routes translation through a separate real Pi SDK session', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'paper-studio-')))
   t.after(() => rm(root, { recursive: true, force: true }))
-  const mockCalls = []
+  const mockCalls: Array<{ model: string; turns: number; names: string[]; messages: unknown[] }> = []
   const file = 'inputs/pdf/text.txt'
   const translated = 'output/fragments/part.md'
   const fake = createServer(async (request, response) => {
     const chunks = []
     for await (const chunk of request) chunks.push(chunk)
-    const state = JSON.parse(Buffer.concat(chunks))
+    const state = modelRequest.parse(JSON.parse(Buffer.concat(chunks).toString()))
     const names = state.tools?.map(tool => tool.function.name) ?? []
     const turns = state.messages.filter(item => item.role === 'tool').length
     mockCalls.push({ model: state.model, turns, names, messages: state.messages })
     const action = state.model === 'mock-lead' ? [
+      { tool: 'fetch_arxiv_source', args: {} },
       { tool: 'translate_with_subagent', args: { input: file, output: translated, task: 'Translate this text.' } },
       { tool: 'write_workspace_file', args: { path: 'output/layout-notes.md', content: '测试版式记录' } },
       { text: '译稿已保存。' },
@@ -79,16 +95,18 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   t.after(() => { fake.closeAllConnections(); fake.close() })
   const fakeDir = join(root, 'pi')
   await mkdir(fakeDir)
+  const address = fake.address()
+  assert.ok(address && typeof address !== 'string')
   await writeFile(join(fakeDir, 'models.json'), JSON.stringify({
     providers: { example: {
-      baseUrl: 'http://127.0.0.1:' + fake.address().port + '/v1',
+      baseUrl: 'http://127.0.0.1:' + address.port + '/v1',
       api: 'openai-completions', apiKey: 'mock',
       models: [{ id: 'mock-lead' }, { id: 'mock-translator' }],
     } },
   }))
   t.mock.method(process, 'cwd', () => root)
   const env = {
-    PI_CODING_AGENT_DIR: fakeDir,
+    PAPER_AGENT_PI_DIR: fakeDir,
     PAPER_AGENT_COORDINATOR_MODEL: 'example/mock-lead',
     PAPER_AGENT_TRANSLATOR_MODEL: 'example/mock-translator',
   }
@@ -103,38 +121,41 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   const settings = join(root, 'settings.json')
   const studio = await launchStudio({
     settings,
+    serveFrontend: false,
     async run(job, paper) {
       await writeFile(join(job.cwd, file), 'An academic translation test.')
       await runJob(job, paper)
     },
   })
-  t.after(() => { studio.server.closeAllConnections(); studio.server.close() })
+  t.after(() => { studio.server.closeAllConnections(); return studio.close() })
   const origin = new URL(studio.url).origin
-  const request = (path, input) => fetch(origin + path, {
+  const request = (path: string, input?: object) => fetch(origin + path, {
     method: input ? 'POST' : 'GET',
     headers: { 'x-paper-session': studio.token, ...(input && { 'content-type': 'application/json' }) },
     ...(input && { body: JSON.stringify(input) }),
   })
 
-  assert.match(await (await fetch(origin)).text(), /Paper Studio/)
   assert.equal((await fetch(origin + '/api/workspace')).status, 403)
   assert.equal((await (await request('/api/workspace')).json()).workspace, null)
   assert.equal((await (await request('/api/workspace', { path: '' })).json()).workspace, root)
   assert.equal(JSON.parse(await readFile(settings, 'utf8')).workspace, root)
   const response = await request('/api/jobs', { source: 'https://example.org/paper.pdf' })
   assert.equal(response.status, 202)
-  const job = await response.json()
+  const job = jobSchema.parse(await response.json())
   const endpoint = '/api/jobs/' + job.id
   let detail
   for (let count = 0; count < 120; count++) {
-    detail = await (await request(endpoint)).json()
+    detail = jobDetailSchema.parse(await (await request(endpoint)).json())
     if (detail.status !== 'running') break
     await delay(100)
   }
+  assert.ok(detail)
   assert.equal(detail.status, 'review', JSON.stringify(detail))
   assert.equal(detail.delegated, 1)
   assert.equal(detail.cwd, join(root, 'paper-jobs', job.id))
   assert.ok(detail.activity.some(entry => entry.agent === '翻译子 Agent' && entry.kind === 'done'))
+  assert.ok(detail.activity.some(entry => entry.kind === 'error' &&
+    entry.message === 'fetch_arxiv_source' && entry.detail?.includes('没有 arXiv ID')))
   assert.ok(mockCalls.find(call => call.model === 'mock-lead')?.names.includes('translate_with_subagent'))
   assert.deepEqual(mockCalls.find(call => call.model === 'mock-translator')?.names.sort(),
     ['read_workspace_file', 'write_workspace_file'])
@@ -156,4 +177,32 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   assert.deepEqual(await readdir(join(newWorkspace, 'paper-jobs')), [])
   assert.equal((await request('/api/workspace', { path: settings })).status, 400)
   assert.equal((await (await request('/api/workspace')).json()).workspace, newWorkspace)
+})
+
+
+test('the application Pi profile and DeepSeek key take precedence over personal Pi settings', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'paper-pi-profile-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const personalProfile = join(root, 'personal-pi')
+  await mkdir(personalProfile)
+  await writeFile(join(personalProfile, 'settings.json'), JSON.stringify({
+    defaultProvider: 'openai-codex', defaultModel: 'gpt-6.1-sol',
+  }))
+  const previous = process.env.PI_CODING_AGENT_DIR
+  process.env.PI_CODING_AGENT_DIR = personalProfile
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previous
+  })
+  const profile = join(root, 'paper-pi')
+  const models = await loadPaperModels({
+    PAPER_AGENT_PI_DIR: profile,
+    DEEPSEEK_API_KEY: 'fixture-only',
+  })
+  assert.equal(models.agentDir, profile)
+  assert.equal(models.lead.provider, 'deepseek')
+  assert.equal(models.lead.id, 'deepseek-flash')
+  assert.equal(models.translator, models.lead)
+  assert.equal(models.runtime.getProviderAuthStatus('deepseek').source, 'runtime')
+  assert.deepEqual(await readdir(personalProfile), ['settings.json'])
 })

@@ -1,0 +1,34 @@
+import { z } from 'zod'
+
+export const workspaceSchema = z.object({ workspace: z.string().nullable(), current: z.string() })
+export type WorkspaceState = z.infer<typeof workspaceSchema>
+export const selectWorkspaceSchema = z.object({ path: z.string().nullable() })
+export const createJobSchema = z.object({ source: z.string(), template: z.string().optional() })
+export type CreateJobInput = z.infer<typeof createJobSchema>
+
+export const activitySchema = z.object({
+  at: z.iso.datetime(),
+  agent: z.enum(['主 Agent', '翻译子 Agent', '系统']),
+  kind: z.enum(['start', 'tool', 'tool_done', 'delegate', 'done', 'completed', 'review', 'error']),
+  message: z.string(),
+  detail: z.string().optional(),
+})
+export type ActivityEntry = z.infer<typeof activitySchema>
+
+export const jobSchema = z.object({
+  id: z.uuid(),
+  input: z.string(),
+  cwd: z.string(),
+  status: z.enum(['running', 'completed', 'review', 'failed', 'interrupted']),
+  createdAt: z.iso.datetime(),
+  artifacts: z.array(z.string()),
+  template: z.string().optional(),
+  models: z.object({ coordinator: z.string(), translator: z.string() }).optional(),
+  summary: z.string().optional(),
+  error: z.string().optional(),
+  delegated: z.number().optional(),
+  finishedAt: z.iso.datetime().optional(),
+})
+export type Job = z.infer<typeof jobSchema>
+export const jobDetailSchema = jobSchema.extend({ activity: z.array(activitySchema) })
+export type JobDetail = z.infer<typeof jobDetailSchema>

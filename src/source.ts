@@ -5,12 +5,14 @@ import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/pro
 import { basename, dirname, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import { gunzipSync } from 'node:zlib'
-import domino from '@mixmark-io/domino'
+import { load } from 'cheerio'
+import { z } from 'zod'
+import { errorMessage, hasErrorCode } from './errors.ts'
 import { Agent, fetch } from 'undici'
 import ipaddr from 'ipaddr.js'
 import { unzipSync } from 'fflate'
 import * as tar from 'tar'
-import { insideExisting, listFiles, within } from './workspace.js'
+import { insideExisting, listFiles, within } from './workspace.ts'
 
 const exec = promisify(execFile)
 const arxivPattern = /^(?:\d{4}\.\d{4,5}|[a-z][a-z.-]*\/\d{7})(?:v[1-9]\d*)?$/i
@@ -18,23 +20,32 @@ const arxivHosts = new Set(['arxiv.org', 'www.arxiv.org', 'export.arxiv.org'])
 const sizeLimit = 45 * 1024 * 1024
 const extractedLimit = 120 * 1024 * 1024
 
-function publicIp(address) {
+function publicIp(address: string) {
   return ipaddr.process(address).range() === 'unicast'
 }
 
-function proxyDnsIp(address) {
+function isSyntheticDnsIp(address: string) {
   const ip = ipaddr.process(address)
-  return process.env.PAPER_AGENT_SYNTHETIC_DNS === '1' && ip.kind() === 'ipv4' &&
-    ip.match(ipaddr.parse('198.18.0.0'), 15)
+  return ip.kind() === 'ipv4' && ip.match(ipaddr.parse('198.18.0.0'), 15)
+}
+
+function proxyDnsIp(address: string) {
+  return process.env.PAPER_AGENT_SYNTHETIC_DNS === '1' && isSyntheticDnsIp(address)
 }
 
 const dispatcher = new Agent({
   connect: {
     lookup(host, options, callback) {
       lookup(host, { ...options, all: true }, (error, addresses) => {
-        if (error) return callback(error)
+        if (error) return callback(error, '', 0)
         const reachable = addresses.filter(item => publicIp(item.address) || proxyDnsIp(item.address))
-        if (!reachable.length) return callback(new Error('地址没有公开 IP。'))
+        if (!reachable.length) {
+          const synthetic = addresses.some(item => isSyntheticDnsIp(item.address))
+          const detail = synthetic
+            ? '系统 DNS 返回了合成代理地址。若你信任当前代理，可设置 PAPER_AGENT_SYNTHETIC_DNS=1 后重启。'
+            : '地址没有公开 IP。'
+          return callback(new Error(detail), '', 0)
+        }
         if (options.all) return callback(null, reachable)
         callback(null, reachable[0].address, reachable[0].family)
       })
@@ -42,7 +53,7 @@ const dispatcher = new Agent({
   },
 })
 
-export function paperInput(value) {
+export function paperInput(value: string) {
   if (typeof value !== 'string' || !value.trim() || value.length > 1600) throw new Error('请输入论文网址或 arXiv ID。')
   const input = value.trim()
   if (arxivPattern.test(input)) return { input, arxiv: input, url: 'https://arxiv.org/pdf/' + input }
@@ -53,7 +64,7 @@ export function paperInput(value) {
   return { input, url: url.href }
 }
 
-function publicUrl(input) {
+function publicUrl(input: string) {
   const url = URL.canParse(input) && new URL(input)
   if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port) {
     throw new Error('请输入不带凭据或自定义端口的公开 HTTP(S) 地址。')
@@ -63,17 +74,18 @@ function publicUrl(input) {
   return url
 }
 
-async function download(input, limit = sizeLimit, signal) {
+async function download(input: string, limit = sizeLimit, signal?: AbortSignal) {
   let url = publicUrl(input)
   const timeout = AbortSignal.timeout(40_000)
   for (let hop = 0; hop < 6; hop++) {
     const response = await fetch(url, {
       dispatcher, redirect: 'manual', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: { 'user-agent': 'PaperTranslateAgent/0.2 (academic paper translation)' },
-    }).catch(error => { throw new Error('无法访问 ' + url.hostname + '：' + (error.cause?.message || error.message)) })
-    if (response.status >= 300 && response.status < 400 && response.headers.has('location')) {
+    }).catch(error => { throw new Error('无法访问 ' + url.hostname + '：' + (errorMessage(error instanceof Error ? error.cause ?? error : error))) })
+    const location = response.headers.get('location')
+    if (response.status >= 300 && response.status < 400 && location) {
       await response.body?.cancel()
-      url = publicUrl(new URL(response.headers.get('location'), url).href)
+      url = publicUrl(new URL(location, url).href)
       continue
     }
     if (!response.ok || Number(response.headers.get('content-length')) > limit) {
@@ -92,7 +104,7 @@ async function download(input, limit = sizeLimit, signal) {
   throw new Error('下载重定向次数过多。')
 }
 
-function archivePath(name) {
+function archivePath(name: string) {
   const trimmed = name.replace(/^(?:\.\/)+/, '').replace(/\/$/, '')
   if (!trimmed || trimmed === '.') return null
   const parts = trimmed.split('/')
@@ -102,11 +114,11 @@ function archivePath(name) {
   return trimmed
 }
 
-export async function unpack(bytes, directory, formatHint = 'source') {
+export async function unpack(bytes: Buffer, directory: string, formatHint: 'source' | 'template' = 'source') {
   let total = 0
   let count = 0
-  const accepted = new Set()
-  function allow(name, size) {
+  const accepted = new Set<string>()
+  function allow(name: string, size: number) {
     const path = archivePath(name)
     if (!path) return false
     if (accepted.has(path)) throw new Error('归档包含重复文件。')
@@ -121,7 +133,9 @@ export async function unpack(bytes, directory, formatHint = 'source') {
       filter(file) { return !file.name.endsWith('/') && Boolean(allow(file.name, file.originalSize)) },
     })
     for (const [name, content] of Object.entries(files)) {
-      const destination = within(directory, archivePath(name))
+      const path = archivePath(name)
+      if (!path) continue
+      const destination = within(directory, path)
       await mkdir(dirname(destination), { recursive: true })
       await writeFile(destination, content, { flag: 'wx' })
     }
@@ -134,7 +148,7 @@ export async function unpack(bytes, directory, formatHint = 'source') {
     const archive = join(dirname(directory), randomUUID() + '.tar')
     try {
       await writeFile(archive, data, { flag: 'wx' })
-      let invalid
+      let invalid: unknown
       await tar.t({ file: archive, strict: true, onReadEntry(entry) {
         try {
           if (!archivePath(entry.path) || entry.type === 'Directory') return
@@ -161,7 +175,7 @@ export async function unpack(bytes, directory, formatHint = 'source') {
   throw new Error('下载结果没有可识别的 TeX 源码。')
 }
 
-async function stagedArchive(cwd, directory, bytes, role) {
+async function stagedArchive(cwd: string, directory: string, bytes: Buffer, role: 'source' | 'template') {
   const staging = join(cwd, 'inputs', randomUUID())
   await mkdir(staging)
   try {
@@ -175,7 +189,7 @@ async function stagedArchive(cwd, directory, bytes, role) {
   }
 }
 
-export async function acquireSource(cwd, id, signal) {
+export async function acquireSource(cwd: string, id: string, signal?: AbortSignal) {
   const directory = join(cwd, 'inputs/source')
   let origin = 'https://arxiv.org/src/' + id
   if (!(await readdir(directory)).length) {
@@ -186,7 +200,7 @@ export async function acquireSource(cwd, id, signal) {
   return { url: origin, files: await listFiles(cwd, 'inputs/source') }
 }
 
-export async function acquirePdf(cwd, input, signal) {
+export async function acquirePdf(cwd: string, input: string, signal?: AbortSignal) {
   const folder = join(cwd, 'inputs/pdf')
   const file = join(folder, 'original.pdf')
   const result = await download(input, sizeLimit, signal)
@@ -204,7 +218,7 @@ export async function acquirePdf(cwd, input, signal) {
     await exec('pdftohtml', ['-q', '-xml', '-i', '-enc', 'UTF-8', file, 'structure.xml'], options)
     await writeFile(join(folder, 'metadata.txt'), metadata)
   } catch (error) {
-    if (error.code === 'ENOENT') throw new Error('PDF 已保存。提取文本和坐标需要安装 Poppler（pdfinfo、pdftotext 和 pdftohtml）。')
+    if (hasErrorCode(error, 'ENOENT')) throw new Error('PDF 已保存。提取文本和坐标需要安装 Poppler（pdfinfo、pdftotext 和 pdftohtml）。')
     throw new Error('PDF 已保存，但 Poppler 无法提取版面。')
   }
   const text = await readFile(join(folder, 'text.txt'), 'utf8')
@@ -212,41 +226,53 @@ export async function acquirePdf(cwd, input, signal) {
   return { url: result.url, metadata: metadata.slice(0, 5000), files: await listFiles(cwd, 'inputs/pdf') }
 }
 
-export async function inspectPage(url, signal) {
+export async function inspectPage(url: string, signal?: AbortSignal) {
   const page = await download(url, 2 * 1024 * 1024, signal)
   if (!/^(text\/html|application\/xhtml\+xml)/i.test(page.type)) throw new Error('网址未返回 HTML。')
-  const document = domino.createDocument(page.bytes.toString('utf8'))
-  for (const node of document.querySelectorAll('script,style,nav,footer')) node.remove()
-  const links = Array.from(document.querySelectorAll('a[href]')).map(node => {
-    const target = node.getAttribute('href')
-    return URL.canParse(target, page.url)
-      ? { label: node.textContent.trim().slice(0, 120), url: new URL(target, page.url).href }
-      : null
-  }).filter(item => item && /template|format|latex|\.zip|\.tar|\.tex|\.sty|\.cls/i.test(item.label + ' ' + item.url)).slice(0, 30)
-  return { url: page.url, title: document.title, text: document.body.textContent.replace(/\s+/g, ' ').slice(0, 7500), links }
+  const $ = load(page.bytes.toString('utf8'))
+  $('script,style,nav,footer').remove()
+  const links = $('a[href]').toArray().flatMap(node => {
+    const target = $(node).attr('href')
+    if (!target || !URL.canParse(target, page.url)) return []
+    const label = $(node).text().trim().slice(0, 120)
+    const url = new URL(target, page.url).href
+    return /template|format|latex|\.zip|\.tar|\.tex|\.sty|\.cls/i.test(label + ' ' + url) ? [{ label, url }] : []
+  }).slice(0, 30)
+  return { url: page.url, title: $('title').text(), text: $('body').text().replace(/\s+/g, ' ').slice(0, 7500), links }
 }
 
-export async function findVenue(title, signal) {
+const workSchema = z.object({
+  title: z.array(z.string()).optional(),
+  event: z.object({ name: z.string().optional() }).optional(),
+  'container-title': z.array(z.string()).optional(),
+  published: z.object({ 'date-parts': z.array(z.array(z.number())) }).optional(),
+  publisher: z.string().optional(),
+  DOI: z.string().optional(),
+  URL: z.string().optional(),
+})
+const crossrefSchema = z.object({ message: z.object({ items: z.array(workSchema) }) })
+
+export async function findVenue(title: string, signal?: AbortSignal) {
   const endpoint = new URL('https://api.crossref.org/works')
   endpoint.searchParams.set('query.bibliographic', title)
   endpoint.searchParams.set('rows', '5')
   const result = await download(endpoint.href, 1024 * 1024, signal)
-  const { message } = JSON.parse(result.bytes.toString('utf8'))
-  return (message?.items ?? []).map(work => ({
+  const { message } = crossrefSchema.parse(JSON.parse(result.bytes.toString('utf8')))
+  return message.items.map(work => ({
     title: work.title?.[0], venue: work.event?.name || work['container-title']?.[0],
     year: work.published?.['date-parts']?.[0]?.[0], publisher: work.publisher,
     doi: work.DOI, url: work.URL,
   }))
 }
 
-export async function acquireTemplate(cwd, input, signal) {
+export async function acquireTemplate(cwd: string, input: string, signal?: AbortSignal) {
   const result = await download(input, sizeLimit, signal)
   const directory = join(cwd, 'inputs/template')
   const files = await stagedArchive(cwd, directory, result.bytes, 'template')
   return { url: result.url, files: files.map(file => 'inputs/template/' + file) }
 }
 
-export async function prepareTex(cwd, kind) {
+export async function prepareTex(cwd: string, kind: 'source' | 'template') {
   const source = await insideExisting(cwd, 'inputs/' + kind)
   const target = await insideExisting(cwd, 'output/tex')
   if (!(await readdir(source)).length) throw new Error('尚未获取可用源码。')
@@ -261,7 +287,7 @@ export async function prepareTex(cwd, kind) {
   return listFiles(cwd, 'output/tex')
 }
 
-export async function compileTex(cwd, main, signal) {
+export async function compileTex(cwd: string, main: string, signal?: AbortSignal) {
   const image = process.env.PAPER_AGENT_TEX_IMAGE
   if (!image) throw new Error('尚未配置 PAPER_AGENT_TEX_IMAGE。请交付 TeX 源件供审核。')
   const tree = await insideExisting(cwd, 'output/tex')
@@ -280,7 +306,7 @@ export async function compileTex(cwd, main, signal) {
   ]
   const { stdout, stderr } = await exec('docker', args, { timeout: 120_000, maxBuffer: 2 * 1024 * 1024, signal }).catch(async error => {
     await exec('docker', ['rm', '-f', container], { timeout: 10_000 }).catch(() => {})
-    throw new Error('TeX 编译失败。' + (error.stderr || error.stdout || error.message).slice(-1600))
+    throw new Error('TeX 编译失败。' + errorMessage(error).slice(-1600))
   })
   const pdf = await insideExisting(tree, relative(tree, join(dirname(entry), 'paper-translated.pdf')))
   if (!(await readFile(pdf)).subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new Error('编译没有生成有效 PDF。')
