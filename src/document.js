@@ -20,9 +20,13 @@ turndown.addRule('equations', {
 
 const arxivId = /^(?:\d{4}\.\d{4,5}|[a-z][a-z.-]*\/\d{7})(?:v[1-9]\d*)?$/i
 
+function parseUrl(input, base) {
+  return URL.canParse(input, base) ? new URL(input, base) : null
+}
+
 export function arxivHtml(input) {
   if (arxivId.test(input)) return 'https://arxiv.org/html/' + input
-  const url = URL.parse(input)
+  const url = parseUrl(input)
   if (!url || !['arxiv.org', 'www.arxiv.org', 'export.arxiv.org'].includes(url.hostname)) return null
   const id = url.pathname.match(/^\/(?:abs|pdf|html)\/(.+?)\/?$/)?.[1].replace(/\.pdf$/i, '')
   return id && arxivId.test(id) ? 'https://arxiv.org/html/' + id : null
@@ -60,13 +64,13 @@ const removable = 'script, style, noscript, template, iframe, object, embed, app
 const safeAttributes = new Set(['href', 'src', 'alt', 'title', 'rowspan', 'colspan', 'align', 'alttext', 'display', 'encoding'])
 
 function clean(root, source) {
-  const base = URL.parse(source)
+  const base = parseUrl(source)
   for (const node of root.querySelectorAll(removable)) node.remove()
   for (const node of root.querySelectorAll('[href], [src]')) {
     for (const attr of ['href', 'src']) {
       const value = node.getAttribute(attr)
       if (!value || value.startsWith('#')) continue
-      const url = URL.parse(value, base ?? 'https://local.invalid/')
+      const url = parseUrl(value, base ?? 'https://local.invalid/')
       if (!url || !['https:', 'http:', 'mailto:'].includes(url.protocol)) node.removeAttribute(attr)
       else if (base) node.setAttribute(attr, url.href)
     }
