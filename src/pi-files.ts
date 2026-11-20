@@ -6,28 +6,39 @@ import {
   createEditToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition,
   defineTool, detectSupportedImageMimeTypeFromFile,
 } from '@earendil-works/pi-coding-agent'
+import { glossaryPath } from './contracts.ts'
 import { hasErrorCode } from './errors.ts'
 import { insideExisting, insideWrite, within } from './workspace.ts'
 
 interface Assignment {
+  kind: 'translation'
   input: string
   output: string
   start: number
   end: number
 }
 
-export function piFileTools(cwd: string, onWrite: (path: string) => void, assignment?: Assignment) {
+type FileScope = Assignment | { kind: 'terminology'; input: string }
+
+export function piFileTools(cwd: string, onWrite: (path: string) => void, scope?: FileScope) {
+  const assignment = scope?.kind === 'translation' ? scope : undefined
+  const output = scope?.kind === 'terminology' ? glossaryPath : assignment?.output
   async function readable(path: string) {
     const file = relative(cwd, path)
     if (assignment && file !== assignment.input && file !== assignment.output) {
       throw new Error('该路径不在当前文件读取范围内。')
+    }
+    if (scope?.kind === 'terminology' && file !== scope.input && file !== glossaryPath &&
+        file !== 'inputs/source' && !file.startsWith('inputs/source/') &&
+        file !== 'inputs/pdf' && !file.startsWith('inputs/pdf/')) {
+      throw new Error('术语检索只能读取论文材料和词表。')
     }
     return insideExisting(cwd, file)
   }
 
   function writable(path: string) {
     const file = relative(cwd, path)
-    if (assignment ? file !== assignment.output : !file.startsWith('output/tex/') &&
+    if (output ? file !== output : !file.startsWith('output/tex/') &&
       !file.startsWith('output/fragments/') && file !== 'output/layout-notes.md') {
       throw new Error('该路径不在当前文件写入范围内。')
     }
@@ -43,7 +54,7 @@ export function piFileTools(cwd: string, onWrite: (path: string) => void, assign
     } catch (error) {
       if (!hasErrorCode(error, 'ENOENT')) throw error
       const parent = dirname(path)
-      const allowed = assignment ? assignment.output.startsWith(file + '/')
+      const allowed = output ? output.startsWith(file + '/')
         : file === 'output/tex' || file === 'output/fragments' ||
           file.startsWith('output/tex/') || file.startsWith('output/fragments/')
       if (!allowed) throw error

@@ -1,6 +1,6 @@
 # Paper Studio
 
-用 Pi Coding Agent 翻译论文并还原学术排版。主 Agent 调查来源、选择排版路线并检查产物。具体翻译由独立的 Pi 子 Agent 执行。两个角色可使用不同模型，工作台显示委派、工具活动和产物。
+用 Pi Coding Agent 翻译论文并还原学术排版。主 Agent 调查来源、选择排版路线并检查产物。具体翻译由独立的 Pi 子 Agent 执行。术语子 Agent 会在翻译前研究常见中文译法。工作台显示委派、工具活动和产物。
 
 ## 用户快速开始
 
@@ -42,9 +42,9 @@ pnpm start --no-open --port 0
 
 ## 模型和本地工具
 
-本地运行时，`pnpm dev` 和 `pnpm start` 会读取项目目录里的 `.env`。在其中设置 `DEEPSEEK_API_KEY` 后，两个角色默认使用 `deepseek/deepseek-flash`。通过 npx 运行时，在启动终端中设置环境变量。
+本地运行时，`pnpm dev` 和 `pnpm start` 会读取项目目录里的 `.env`。在其中设置 `DEEPSEEK_API_KEY` 后，各 Agent 默认使用 `deepseek/deepseek-flash`。通过 npx 运行时，在启动终端中设置环境变量。
 
-Paper Studio 在各工作目录的 `paper-jobs/.pi/` 下使用独立的 Pi 配置。要使用自定义模型或持久凭据，在该目录放置独立的 `models.json`、`auth.json` 和 `settings.json`。个人 Pi 的配置路径独立。可用以下环境变量覆盖两个角色的模型，格式为 `provider/model-id`。翻译子 Agent 缺省时继承主 Agent 的模型。
+Paper Studio 在各工作目录的 `paper-jobs/.pi/` 下使用独立的 Pi 配置。要使用自定义模型或持久凭据，在该目录放置独立的 `models.json`、`auth.json` 和 `settings.json`。个人 Pi 的配置路径独立。可用以下环境变量覆盖两个角色的模型，格式为 `provider/model-id`。术语子 Agent 使用主 Agent 的模型。翻译子 Agent 缺省时也使用主 Agent 的模型。
 
 ```bash
 export PAPER_AGENT_COORDINATOR_MODEL='provider/coordinator-model'
@@ -75,7 +75,9 @@ PAPER_AGENT_TEX_IMAGE=paper-studio-tex pnpm start
 
 可以在新建任务时提供官方模板或会议网页。PDF 路线目前以重新排版为目标，扫描版 OCR、图像复位和编译前后版式的自动对比属于后续工作。编译成功表示生成了 PDF，版式仍需对照原件验收。
 
-`inputs/` 保存原始材料和提取结果，`output/tex/` 是排版工作副本，`output/fragments/` 存放分段译稿，`output/layout-notes.md` 记录所用模板的证据和版式差异。两个角色分别保存 Pi 会话到 `sessions/`，工作台从 `activity.jsonl` 显示工具和委派事件。
+`inputs/` 保存原始材料和提取结果，`output/tex/` 是排版工作副本，`output/fragments/` 存放分段译稿，`output/layout-notes.md` 记录所用模板的证据和版式差异。各 Agent 分别保存 Pi 会话到 `sessions/`，工作台从 `activity.jsonl` 显示工具和委派事件。
+
+首次委派翻译前，术语子 Agent 读取论文并保存 `output/glossary.md`。有 DeepSeek 凭据时，它使用 Search API 查找中文资料，为推荐译法记录依据链接。每个翻译片段使用同一份词表。缺少搜索凭据或依据不足时，词条标记为待核验。搜索只发送术语查询，每次返回有效结果的请求按 ¥0.005 估算，计入任务费用。 [DeepSeek Search API 与计费](https://api-docs.deepseek.com/zh-cn/guides/search/#计费)
 
 任务详情从主、子 Agent 的 Pi 会话汇总 token、缓存命中率和费用。命中率按缓存读取 token 占总输入 token 的比例计算。直连 DeepSeek 时，按当前官方人民币单价和每次请求的北京时间计算峰谷费用。法定假日日历覆盖 2026 和 2027 年。其他服务商按 Pi 记录的美元金额换算，默认估算汇率为 7.2，可用 `PAPER_AGENT_USD_CNY_RATE` 设置。历史任务也按当前价目表估算。 [DeepSeek 人民币价目表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [全国年节及纪念日放假办法](https://xzfg.moj.gov.cn/law/download?LawID=1737&type=pdf)
 

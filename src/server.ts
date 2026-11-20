@@ -131,7 +131,7 @@ export async function launchStudio({
     api.get('/jobs/:id', async (request, reply) => {
       const found = await findJob(jobParams.parse(request.params).id)
       if (!found) return reply.code(404).send({ error: '未找到任务。' })
-      const [events, usage] = await Promise.all([activity(found.directory), readJobUsage(found.directory)])
+      const [events, usage] = await Promise.all([activity(found.directory), readJobUsage(found.directory, found.job.glossarySearchRequests)])
       return { ...present(found.job), activity: events, usage }
     })
     api.get('/jobs/:id/pdf/:edition', async (request, reply) => {

@@ -1,6 +1,6 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import type { Job, JobDetail, JobUsage } from '../../src/contracts.ts'
+import { glossaryPath, type Job, type JobDetail, type JobUsage } from '../../src/contracts.ts'
 import { Badge } from './ui/badge.tsx'
 import { Button } from './ui/button.tsx'
 import { Card } from './ui/card.tsx'
@@ -19,6 +19,7 @@ const toolLabels: Record<string, string | undefined> = {
   inspect_public_page: '查证来源或会议页面',
   fetch_venue_template: '获取会议 TeX 模板',
   prepare_tex_workspace: '创建 TeX 工作副本',
+  search_terminology: '搜索专业术语',
   translate_with_subagent: '委派翻译子 Agent',
   compile_translated_tex: '编译中文 PDF',
   ls: '列出任务文件',
@@ -41,9 +42,10 @@ const yuan = new Intl.NumberFormat('zh-CN', {
 })
 
 function Usage({ usage }: { usage: JobUsage }) {
-  const { input, output, cacheRead, cacheWrite, costCny, deepseekCostCny, usdToCny } = usage
+  const { input, output, cacheRead, cacheWrite, costCny, deepseekCostCny, searchCostCny, usdToCny } = usage
   const priceBasis = [
     deepseekCostCny !== undefined && 'DeepSeek 人民币定价',
+    searchCostCny !== undefined && '含术语搜索 ' + yuan.format(searchCostCny),
     usdToCny && `1 USD ≈ ${usdToCny} CNY`,
   ].filter(Boolean).join(' · ')
   return <dl className="job-usage" aria-label="模型用量">
@@ -101,7 +103,7 @@ function Activity({ job, download }: { job: JobDetail; download: (id: string, pa
     <PdfActions job={job} />
     {job.artifacts.some(path => path !== job.finalPdf?.path) && <div className="artifacts">
       {job.artifacts.filter(path => path !== job.finalPdf?.path).map(path => <Button key={path} className="secondary" variant="outline" onClick={() => download(job.id, path)}>
-        ↓ {path.replace(/^output\//, '')}
+        ↓ {path === glossaryPath ? '术语表' : path.replace(/^output\//, '')}
       </Button>)}
     </div>}
     {count > 0 ? <ol className="detail-log" ref={listRef}>

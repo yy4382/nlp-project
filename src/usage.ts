@@ -12,10 +12,10 @@ function entryUsage(entry: FileEntry) {
   }
 }
 
-export async function readJobUsage(cwd: string): Promise<JobUsage | undefined> {
+export async function readJobUsage(cwd: string, glossarySearchRequests = 0): Promise<JobUsage | undefined> {
   const configuredRate = Number(process.env.PAPER_AGENT_USD_CNY_RATE)
   const usdToCny = Number.isFinite(configuredRate) && configuredRate > 0 ? configuredRate : 7.2
-  const sessions = await Promise.all(['coordinator', 'translator'].map(async role => {
+  const sessions = await Promise.all(['coordinator', 'terminology', 'translator'].map(async role => {
     const directory = join(cwd, 'sessions', role)
     const files = await readdir(directory, { withFileTypes: true }).catch(error => {
       if (hasErrorCode(error, 'ENOENT')) return []
@@ -55,6 +55,10 @@ export async function readJobUsage(cwd: string): Promise<JobUsage | undefined> {
         result.costCny += usage.cost.total * usdToCny
       }
     }
+  }
+  if (glossarySearchRequests) {
+    result.searchCostCny = glossarySearchRequests * (5 / 1000)
+    result.costCny += result.searchCostCny
   }
   if (result.input || result.output || result.costCny) return result
 }

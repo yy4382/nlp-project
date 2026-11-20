@@ -12,13 +12,14 @@ export type CreateJobInput = z.infer<typeof createJobSchema>
 
 export const activitySchema = z.object({
   at: z.iso.datetime(),
-  agent: z.enum(['主 Agent', '翻译子 Agent', '系统']),
+  agent: z.enum(['主 Agent', '术语子 Agent', '翻译子 Agent', '系统']),
   kind: z.enum(['start', 'tool', 'tool_done', 'delegate', 'done', 'completed', 'review', 'error']),
   message: z.string(),
   detail: z.string().optional(),
 })
 export type ActivityEntry = z.infer<typeof activitySchema>
 
+export const glossaryPath = 'output/glossary.md'
 export const finalPdfPath = 'output/paper-translated.pdf'
 
 export const jobSchema = z.object({
@@ -34,6 +35,7 @@ export const jobSchema = z.object({
   finalPdf: z.object({ status: z.literal('compiled'), path: z.literal(finalPdfPath) }).optional(),
   error: z.string().optional(),
   delegated: z.number().optional(),
+  glossarySearchRequests: z.number().int().nonnegative().optional(),
   finishedAt: z.iso.datetime().optional(),
 })
 export type Job = z.infer<typeof jobSchema>
@@ -44,6 +46,7 @@ const jobUsageSchema = z.object({
   cacheRead: z.number(),
   cacheWrite: z.number(),
   costCny: z.number(),
+  searchCostCny: z.number().optional(),
   deepseekCostCny: z.number().optional(),
   usdToCny: z.number().optional(),
 })

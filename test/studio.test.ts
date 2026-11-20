@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { zipSync } from 'fflate'
 import { z } from 'zod'
-import { finalPdfPath, jobDetailSchema, jobSchema } from '../src/contracts.ts'
+import { finalPdfPath, glossaryPath, jobDetailSchema, jobSchema } from '../src/contracts.ts'
 import { loadPaperModels } from '../src/pi-profile.ts'
 import { piProfilePath, saveJson, selectWorkspace } from '../src/workspace.ts'
 import { runJob } from '../src/agent.ts'
@@ -143,12 +143,27 @@ test('finds a native TeX compiler and publishes the compiled PDF', { skip: proce
   assert.deepEqual(await resolveTexCompiler(), { kind: 'docker', image: 'paper-studio-tex' })
 })
 
-test('Studio routes translation through a separate real Pi SDK session', async t => {
+test('Studio researches terminology once and delivers the glossary to independent Pi translation sessions', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'paper-studio-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const mockCalls: Array<{ model: string; turns: number; names: string[]; messages: unknown[] }> = []
   const file = 'inputs/pdf/text.txt'
   const translated = 'output/fragments/part.md'
+  const translatedSecond = 'output/fragments/part-two.md'
+  const sourceUrl = 'https://example.org/nlp-terms'
+  const glossaryText = '| English | 中文 | 来源 |\n| --- | --- | --- |\n| attention | 注意力 | ' + sourceUrl + ' |'
+  const queries = ['attention NLP 中文术语', 'context window 中文术语']
+  const searched: Array<{ authorization: string | null; query: string }> = []
+  const originalFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (input !== 'https://api.deepseek.com/v1/tools/search') return originalFetch(input, init)
+    const { query } = z.object({ query: z.string(), count: z.literal(5) }).parse(JSON.parse(String(init?.body)))
+    searched.push({ authorization: new Headers(init?.headers).get('authorization'), query })
+    return Response.json({ results: query === queries[0] ? [{
+      title: 'NLP glossary', url: sourceUrl, snippet: 'Attention 是注意力机制。',
+      summary: '机器翻译中的 attention 常译为注意力。', authority: 3,
+    }] : [] })
+  })
   const originalPdf = '%PDF-1.7\noriginal fixture'
   const translatedPdf = '%PDF-1.7\ntranslated fixture'
   const fake = createServer(async (request, response) => {
@@ -170,18 +185,27 @@ test('Studio routes translation through a separate real Pi SDK session', async t
     const names = state.tools?.map(tool => tool.function.name) ?? []
     const turns = state.messages.filter(item => item.role === 'tool').length
     mockCalls.push({ model: state.model, turns, names, messages: state.messages })
-    const action = state.model === 'mock-lead' ? [
+    const translationOutput = JSON.stringify(state.messages.find(item => item.role === 'user')).includes(translatedSecond)
+      ? translatedSecond : translated
+    const action = names.includes('translate_with_subagent') ? [
       { tool: 'fetch_arxiv_source', args: {} },
       { tool: 'translate_with_subagent', args: { input: file, output: translated, task: 'Translate this text.' } },
+      { tool: 'translate_with_subagent', args: { input: file, output: translatedSecond, task: 'Translate another fragment.' } },
       { tool: 'ls', args: { path: 'output' } },
       { tool: 'write', args: { path: 'output/layout-notes.md', content: '测试版式记录' } },
       { tool: 'write', args: { path: '../escaped.md', content: 'outside' } },
       { tool: 'write', args: { path: 'output/tex/link/nested/escaped.md', content: 'outside' } },
       { text: '译稿已保存。' },
+    ][turns] : names.includes('ls') ? [
+      { tool: 'read', args: { path: file } },
+      { tool: 'write', args: { path: translated, content: 'outside glossary scope' } },
+      ...(names.includes('search_terminology') ? queries.map(query => ({ tool: 'search_terminology', args: { query } })) : []),
+      { tool: 'write', args: { path: glossaryPath, content: names.includes('search_terminology') ? glossaryText : 'attention：注意力（待核验）' } },
+      { text: '词表已保存。' },
     ][turns] : [
       { tool: 'read', args: { path: file, offset: 1, limit: 1 } },
-      { tool: 'write', args: { path: translated, content: 'An “academic” test.' } },
-      { tool: 'edit', args: { path: translated, edits: [{ oldText: 'An "academic" test.', newText: '测试学术译稿。' }] } },
+      { tool: 'write', args: { path: translationOutput, content: 'An “academic” test.' } },
+      { tool: 'edit', args: { path: translationOutput, edits: [{ oldText: 'An "academic" test.', newText: '测试学术译稿。' }] } },
       { text: '完成翻译。' },
     ][turns]
     sendTurn(response, state.model, action)
@@ -208,6 +232,7 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   }))
   t.mock.method(process, 'cwd', () => root)
   const env = {
+    DEEPSEEK_API_KEY: 'test-terminology-key',
     PAPER_AGENT_COORDINATOR_MODEL: 'example/mock-lead',
     PAPER_AGENT_TRANSLATOR_MODEL: 'example/mock-translator',
     PAPER_AGENT_USD_CNY_RATE: '7.2',
@@ -259,24 +284,37 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   assert.equal((await (await request('/api/workspace')).json()).workspace, null)
   assert.equal((await (await request('/api/workspace', { path: '' })).json()).workspace, root)
   assert.deepEqual(await readdir(root), ['paper-jobs'])
-  const response = await request('/api/jobs', { source: baseUrl + '/original.pdf' })
-  assert.equal(response.status, 202)
-  const job = jobSchema.parse(await response.json())
-  const endpoint = '/api/jobs/' + job.id
-  let detail
-  for (let count = 0; count < 120; count++) {
-    detail = jobDetailSchema.parse(await (await request(endpoint)).json())
-    if (detail.status !== 'running') break
-    await delay(100)
+  async function translatePaper() {
+    const response = await request('/api/jobs', { source: baseUrl + '/original.pdf' })
+    assert.equal(response.status, 202)
+    const job = jobSchema.parse(await response.json())
+    const endpoint = '/api/jobs/' + job.id
+    for (let count = 0; count < 120; count++) {
+      const detail = jobDetailSchema.parse(await (await request(endpoint)).json())
+      if (detail.status !== 'running') return { job, endpoint, detail }
+      await delay(100)
+    }
+    throw new Error('The translation job did not finish.')
   }
-  assert.ok(detail)
+  const { job, endpoint, detail } = await translatePaper()
   assert.equal(detail.status, 'review', JSON.stringify(detail))
   assert.ok(detail.usage)
   assert.equal(detail.usage.input, mockCalls.length * 100)
   assert.equal(detail.usage.output, mockCalls.length * 20)
   assert.equal(detail.usage.cacheRead, mockCalls.length * 40)
-  assert.ok(Math.abs(detail.usage.costCny - mockCalls.length * 0.0003 * 7.2) < 1e-9)
-  assert.equal(detail.delegated, 1)
+  assert.equal(detail.glossarySearchRequests, 1)
+  assert.equal(detail.usage.searchCostCny, 0.005)
+  assert.ok(Math.abs(detail.usage.costCny - (mockCalls.length * 0.0003 * 7.2 + 0.005)) < 1e-9)
+  assert.deepEqual(searched, queries.map(query => ({ authorization: 'Bearer test-terminology-key', query })))
+  assert.equal(detail.delegated, 2)
+  const glossaryDone = detail.activity.findIndex(entry => entry.agent === '术语子 Agent' && entry.kind === 'done')
+  const firstTranslation = detail.activity.findIndex(entry => entry.agent === '翻译子 Agent' && entry.kind === 'delegate')
+  assert.ok(glossaryDone >= 0 && firstTranslation > glossaryDone)
+  const translatorStarts = mockCalls.filter(call => call.model === 'mock-translator' && call.turns === 0)
+  assert.equal(translatorStarts.length, 2)
+  assert.ok(translatorStarts.every(call => JSON.stringify(call.messages).includes(sourceUrl)))
+  assert.ok(mockCalls.some(call => call.names.includes('search_terminology') &&
+    JSON.stringify(call.messages).includes('机器翻译中的 attention 常译为注意力。')))
   assert.equal(detail.cwd, join(root, 'paper-jobs', job.id))
   assert.ok(detail.activity.some(entry => entry.agent === '翻译子 Agent' && entry.kind === 'done'))
   assert.ok(detail.activity.some(entry => entry.kind === 'error' &&
@@ -285,11 +323,14 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   assert.deepEqual(mockCalls.find(call => call.model === 'mock-translator')?.names.sort(),
     ['edit', 'read', 'write'])
   assert.match(JSON.stringify(mockCalls), /An academic translation test/)
-  assert.equal(detail.activity.filter(entry => entry.kind === 'error' && entry.message === 'write').length, 2)
+  assert.equal(detail.activity.filter(entry => entry.kind === 'error' && entry.message === 'write').length, 3)
   assert.deepEqual(await readdir(root), ['paper-jobs'])
   assert.deepEqual(await readdir(join(root, 'paper-jobs')).then(entries => entries.sort()), ['.pi', job.id])
   assert.equal((await readdir(join(job.cwd, 'sessions/coordinator'))).length, 1)
-  assert.equal((await readdir(join(job.cwd, 'sessions/translator'))).length, 1)
+  assert.equal((await readdir(join(job.cwd, 'sessions/terminology'))).length, 1)
+  assert.equal((await readdir(join(job.cwd, 'sessions/translator'))).length, 2)
+  const glossaryDownload = await request(endpoint + '/artifact?path=' + encodeURIComponent(glossaryPath))
+  assert.equal(await glossaryDownload.text(), glossaryText)
   const download = await request(endpoint + '/artifact?path=' + encodeURIComponent(translated))
   assert.equal(await download.text(), '测试学术译稿。')
   assert.ok(detail.artifacts.includes('output/layout-notes.md'))
@@ -319,6 +360,15 @@ test('Studio routes translation through a separate real Pi SDK session', async t
   assert.deepEqual(await readdir(join(newWorkspace, 'paper-jobs')), [])
   assert.equal((await request('/api/workspace', { path: join(fakeDir, 'models.json') })).status, 400)
   assert.equal((await (await request('/api/workspace')).json()).workspace, newWorkspace)
+
+  delete process.env.DEEPSEEK_API_KEY
+  await request('/api/workspace', { path: '' })
+  const offline = await translatePaper()
+  assert.equal(offline.detail.status, 'review')
+  assert.equal(offline.detail.delegated, 2)
+  assert.equal(offline.detail.usage?.searchCostCny, undefined)
+  assert.equal(searched.length, queries.length)
+  assert.match(await readFile(join(offline.job.cwd, glossaryPath), 'utf8'), /待核验/)
 })
 
 
