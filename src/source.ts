@@ -258,17 +258,75 @@ export async function prepareTex(cwd: string, kind: 'source' | 'template') {
   return listFiles(cwd, 'output/tex')
 }
 
-export async function compileTex(cwd: string, main: string, compiler: TexCompiler, signal?: AbortSignal) {
+const latexmkFlags = new Set([
+  '-xelatex', '-pdfxe', '-pdf', '-pdflatex', '-g', '-f', '-norc', '-cd',
+  '-quiet', '-silent', '-verbose', '-diagnostics', '-file-line-error', '-halt-on-error',
+  '-recorder', '-bibtex', '-bibtex-', '-bibtex-cond', '-version', '-help',
+])
+
+export async function runLatexmk(cwd: string, args: string[], compiler: TexCompiler, signal?: AbortSignal) {
   const tree = await insideExisting(cwd, 'output/tex')
-  const entry = await insideExisting(tree, main)
-  const name = basename(entry)
-  if (!name.toLowerCase().endsWith('.tex')) throw new Error('入口文件必须是 .tex 文件。')
-  const args = [
-    '-norc', '-g', '-xelatex', '-latexoption=-no-shell-escape', '-interaction=nonstopmode',
-    '-halt-on-error', '-jobname=paper-translated', './' + name,
-  ]
+  const last = args.at(-1)
+  const main = last && !last.startsWith('-') && /\.tex$/i.test(last) ? last : undefined
+  let jobName = main && basename(main).slice(0, -4)
+  const buildDirectory = main && (args.includes('-cd') || args.includes('--cd')) ? dirname(main) : '.'
+  const outputRoot = await insideExisting(tree, buildDirectory)
+  let directory = '.'
+  for (const arg of main ? args.slice(0, -1) : args) {
+    const flag = arg.replace(/^--/, '-')
+    const [option, value] = flag.split('=', 2)
+    if (option === '-outdir' || option === '-output-directory') {
+      if (!value) throw new Error('请用 -outdir=目录 指定任务内的输出目录。')
+      await insideExisting(outputRoot, value)
+      directory = value
+    } else if (option === '-jobname' && value && !/[\\/]/.test(value)) {
+      jobName = value
+    } else if (!latexmkFlags.has(flag) &&
+        !/^-(?:interaction=(?:batch|nonstop|scroll|errorstop)mode|synctex=-?[01])$/.test(flag) &&
+        !(compiler.kind === 'docker' && ['-lualatex', '-pdflua'].includes(flag))) {
+      throw new Error(`latexmk 参数 ${arg} 不可用。请指定编译参数，并把 .tex 入口放在最后。`)
+    }
+  }
+  if (main) await insideExisting(tree, main)
+  const { stdout, stderr } = await runTex(cwd, tree, compiler, 'latexmk', [
+    '-norc', '-latexoption=-no-shell-escape', ...args,
+  ], signal)
+  return {
+    finalPdf: jobName ? await publishTexPdf(cwd, tree, join(buildDirectory, directory, jobName + '.pdf')) : undefined,
+    log: (stdout + stderr).slice(-2500),
+  }
+}
+
+export async function runXeLaTeX(cwd: string, args: string[], compiler: TexCompiler, signal?: AbortSignal) {
+  const tree = await insideExisting(cwd, 'output/tex')
+  const managedOptions = ['shell-escape', 'shell-restricted', 'enable-write18', 'cnf-line', 'output-driver']
+  for (const [index, arg] of args.entries()) {
+    if (!arg.startsWith('-')) continue
+    const [option, value] = arg.replace(/^--?/, '').split('=', 2)
+    if (!option) continue
+    const jobName = 'jobname'.startsWith(option) && (value ?? args[index + 1])
+    if (managedOptions.some(managed => managed.startsWith(option)) || (jobName && /[\\/]/.test(jobName))) {
+      throw new Error(`XeLaTeX 参数 ${arg} 由工作台管理。`)
+    }
+    if ('output-directory'.startsWith(option)) {
+      const directory = value ?? args[index + 1]
+      if (directory) await insideExisting(tree, directory)
+    }
+  }
+  const { stdout, stderr } = await runTex(cwd, tree, compiler, 'xelatex', ['-no-shell-escape', ...args], signal)
+  const output = stdout.match(/^Output written on "?([^"\n]+\.pdf)"? \(/m)?.[1]
+  return {
+    finalPdf: output ? await publishTexPdf(cwd, tree, output) : undefined,
+    log: (stdout + stderr).slice(-2500),
+  }
+}
+
+async function runTex(
+  cwd: string, tree: string, compiler: TexCompiler,
+  command: 'latexmk' | 'xelatex', args: string[], signal?: AbortSignal,
+) {
   const options = { timeout: 120_000, maxBuffer: 2 * 1024 * 1024, signal }
-  const { stdout, stderr } = await (async () => {
+  try {
     if (compiler.kind === 'docker') {
       const container = 'paper-tex-' + randomUUID()
       const dockerArgs = [
@@ -276,20 +334,22 @@ export async function compileTex(cwd: string, main: string, compiler: TexCompile
         '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
         '--memory', '1g', '--pids-limit', '128', '--read-only', '--tmpfs', '/tmp:size=256m',
         '--mount', `type=bind,src=${tree},target=/work`,
-        '-e', 'HOME=/tmp', '-w', '/work/' + relative(tree, dirname(entry)), '--entrypoint', 'latexmk',
+        '-e', 'HOME=/tmp', '-w', '/work', '--entrypoint', command,
         compiler.image, ...args,
       ]
-      return exec('docker', dockerArgs, options).catch(async error => {
+      return await exec('docker', dockerArgs, options).catch(async error => {
         await exec('docker', ['rm', '-f', container], { timeout: 10_000 }).catch(() => {})
         throw error
       })
     }
 
+    const executable = compiler[command]
+    if (!executable) throw new Error('未找到 ' + command + '。')
     const scratch = await mkdtemp(join(await insideExisting(cwd, 'output'), '.tex-'))
     try {
-      return await exec(compiler.latexmk, args, {
+      return await exec(executable, args, {
         ...options,
-        cwd: dirname(entry),
+        cwd: tree,
         env: {
           PATH: compiler.path, LANG: process.env.LANG, LC_ALL: process.env.LC_ALL,
           TMPDIR: scratch, XDG_CACHE_HOME: scratch,
@@ -300,14 +360,14 @@ export async function compileTex(cwd: string, main: string, compiler: TexCompile
     } finally {
       await rm(scratch, { recursive: true, force: true })
     }
-  })().catch(error => {
+  } catch (error) {
     throw new Error('TeX 编译失败。' + errorMessage(error).slice(-1600))
-  })
-  const pdf = await insideExisting(tree, relative(tree, join(dirname(entry), 'paper-translated.pdf')))
+  }
+}
+
+async function publishTexPdf(cwd: string, tree: string, output: string) {
+  const pdf = await insideExisting(tree, output)
   if (!(await readFile(pdf)).subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new Error('编译没有生成有效 PDF。')
   await cp(pdf, await insideWrite(cwd, finalPdfPath))
-  return {
-    finalPdf: { status: 'compiled', path: finalPdfPath } satisfies NonNullable<Job['finalPdf']>,
-    log: (stdout + stderr).slice(-1300),
-  }
+  return { status: 'compiled', path: finalPdfPath } satisfies NonNullable<Job['finalPdf']>
 }

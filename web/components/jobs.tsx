@@ -20,6 +20,8 @@ const toolLabels: Record<string, string | undefined> = {
   fetch_venue_template: '获取会议 TeX 模板',
   prepare_tex_workspace: '创建 TeX 工作副本',
   translate_with_subagent: '委派翻译子 Agent',
+  latexmk: '运行 latexmk',
+  xelatex: '运行 XeLaTeX',
   compile_translated_tex: '编译中文 PDF',
   ls: '列出任务文件',
   read: '读取文件',

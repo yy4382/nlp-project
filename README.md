@@ -53,7 +53,9 @@ export PAPER_AGENT_TRANSLATOR_MODEL='provider/translator-model'
 
 PDF 路线需要 Poppler 的 `pdfinfo`、`pdftotext` 和 `pdftohtml`。macOS 可用 `brew install poppler`。下载使用 Node.js 原生 `fetch`。
 
-工作台自动查找本机的 `latexmk` 和 `xelatex`。macOS 支持 MacTeX 的 `/Library/TeX/texbin`，Linux 支持发行版提供的命令以及 `/usr/local/texlive` 下的独立安装。自定义安装可将命令所在目录加入启动环境的 `PATH`。中文排版还需要 TeX 安装提供相应宏包和字体。
+工作台会自动查找本机的 `xelatex`。安装了 `latexmk` 时还可自动处理多轮编译。macOS 支持 MacTeX 的 `/Library/TeX/texbin`，Linux 支持发行版提供的命令以及 `/usr/local/texlive` 下的独立安装。自定义安装可将命令所在目录加入启动环境的 `PATH`。中文排版还需要 TeX 安装提供相应宏包和字体。
+
+主 Agent 可以调用 `xelatex` 或 `latexmk`，以参数数组指定编译方式。例如，`latexmk` 可接收 `["-xelatex", "-interaction=nonstopmode", "main.tex"]` 并自动处理多轮编译。若 Homebrew 列出了 `mactex-no-gui` 但 `/Library/TeX/texbin/xelatex` 缺失，可执行 `brew reinstall --cask mactex-no-gui` 重新运行系统安装器。
 
 设置 `PAPER_AGENT_TEX_IMAGE` 后优先使用指定的 Docker 镜像。可从本仓库构建：
 
