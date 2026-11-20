@@ -22,7 +22,7 @@ flowchart LR
     C --> O[译稿、PDF 和版式记录]
 ```
 
-Pi 官方示例的单任务委派通过一次工具调用启动新的 Pi 进程。我们使用同一概念，由主 Agent 调用 `translate_with_subagent`，通过 SDK 启动独立的 `AgentSession`。子 Agent 只读取本次委派的输入范围并写入指定文件。两个角色可以选择不同模型，保有独立的上下文和会话记录。主 Agent 根据工具返回与已有产物继续规划。这一分工允许在后续分别评测来源与排版决策、局部译文质量以及交接的完整性。 [Pi 官方 subagent 示例](https://github.com/earendil-works/pi/tree/main/packages/coding-agent/examples/extensions/subagent)
+主 Agent 通过 `spawn_subagent` 把任务交给独立的 Pi 会话，可以选择翻译、术语研究或通用角色。它通过任务说明传递文件路径、范围和要交付的产物。术语研究按需委派，已有词表可以直接交给翻译子 Agent 参考。每次委派返回会话 ID 和结果，主 Agent 审阅后可以用 `send_subagent_message` 把反馈发回原会话。各角色可按职责使用不同模型，保留各自的上下文和会话记录。 [Pi 官方子 Agent 示例](https://github.com/earendil-works/pi/tree/main/packages/coding-agent/examples/extensions/subagent) · [Claude Code 子 Agent 续接](https://code.claude.com/docs/en/sub-agents#resume-subagents)
 
 ## 2. 排版保真
 

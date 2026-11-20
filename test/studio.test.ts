@@ -10,9 +10,9 @@ import { zipSync } from 'fflate'
 import { z } from 'zod'
 import { finalPdfPath, glossaryPath, jobDetailSchema, jobSchema } from '../src/contracts.ts'
 import { loadPaperModels } from '../src/pi-profile.ts'
-import { piProfilePath, saveJson, selectWorkspace } from '../src/workspace.ts'
+import { piProfilePath, selectWorkspace } from '../src/workspace.ts'
 import { runJob } from '../src/agent.ts'
-import { inspectPage, paperInput, prepareTex, runLatexmk, runXeLaTeX, unpack } from '../src/source.ts'
+import { inspectPage, paperInput, prepareTex, publishTexPdf, runLatexmk, runXeLaTeX, unpack } from '../src/source.ts'
 import { resolveTexCompiler } from '../src/tex-compiler.ts'
 import { launchStudio } from '../src/server.ts'
 import { readJobUsage } from '../src/usage.ts'
@@ -104,7 +104,7 @@ function sendTurn(response: ServerResponse, model: string, action?: ModelAction)
   response.end('data: [DONE]\n\n')
 }
 
-test('passes TeX arguments to both native compilers and publishes their PDFs', { skip: process.platform === 'win32' }, async t => {
+test('passes TeX arguments to both native compilers and only publishes the selected PDF', { skip: process.platform === 'win32' }, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'paper-tex-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const bin = join(root, 'bin')
@@ -141,11 +141,14 @@ test('passes TeX arguments to both native compilers and publishes their PDFs', {
   assert.equal(compiler.latexmk, join(bin, 'latexmk'))
   const latexmkArgs = ['-xelatex', '-outdir=nested', '-jobname=paper-translated', 'nested/main paper.tex']
   const result = await runLatexmk(root, latexmkArgs, compiler)
-  assert.equal(result.finalPdf?.path, finalPdfPath)
+  assert.equal(result.pdf, 'output/tex/nested/paper-translated.pdf')
+  await assert.rejects(readFile(join(root, finalPdfPath)), { code: 'ENOENT' })
   const latexmkArgv = await readFile(join(root, 'output/tex/latexmk-argv.txt'), 'utf8')
   assert.deepEqual(latexmkArgv.trimEnd().split('\n'), ['-norc', '-latexoption=-no-shell-escape', ...latexmkArgs])
   const nested = await runLatexmk(root, ['-xelatex', '-cd', '-jobname=paper-translated', 'nested/main paper.tex'], compiler)
-  assert.equal(nested.finalPdf?.path, finalPdfPath)
+  assert.equal(nested.pdf, result.pdf)
+  await assert.rejects(publishTexPdf(root, 'output/tex/../other.pdf'), /超出了任务工作区/)
+  assert.equal((await publishTexPdf(root, nested.pdf)).path, finalPdfPath)
   await assert.rejects(runLatexmk(root, ['-e', ...latexmkArgs], compiler), /不可用/)
   await assert.rejects(runLatexmk(root, ['-xelatex=other', ...latexmkArgs], compiler), /不可用/)
   assert.equal(await readFile(join(root, finalPdfPath), 'utf8'), '%PDF-1.7\n')
@@ -153,7 +156,9 @@ test('passes TeX arguments to both native compilers and publishes their PDFs', {
 
   const args = ['-file-line-error', '-jobname=agent draft', 'nested/main paper.tex']
   const direct = await runXeLaTeX(root, args, compiler)
-  assert.equal(direct.finalPdf?.path, finalPdfPath)
+  assert.equal(direct.pdf, 'output/tex/agent draft.pdf')
+  assert.equal(await readFile(join(root, finalPdfPath), 'utf8'), '%PDF-1.7\n')
+  await publishTexPdf(root, direct.pdf)
   const argv = await readFile(join(root, 'output/tex/xelatex-argv.txt'), 'utf8')
   assert.deepEqual(argv.trimEnd().split('\n'), ['-no-shell-escape', ...args])
   assert.equal(await readFile(join(root, finalPdfPath), 'utf8'), '%PDF-1.7 xelatex fixture\n')
@@ -165,13 +170,14 @@ test('passes TeX arguments to both native compilers and publishes their PDFs', {
   assert.deepEqual(await resolveTexCompiler(), { kind: 'docker', image: 'paper-studio-tex' })
 })
 
-test('Studio researches terminology once and delivers the glossary to independent Pi translation sessions', async t => {
+test('the coordinator selects child tasks and can resume the original Pi translation session', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'paper-studio-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const mockCalls: Array<{ model: string; turns: number; names: string[]; messages: unknown[] }> = []
   const file = 'inputs/pdf/text.txt'
   const translated = 'output/fragments/part.md'
   const translatedSecond = 'output/fragments/part-two.md'
+  const draftPdf = 'output/tex/draft.pdf'
   const sourceUrl = 'https://example.org/nlp-terms'
   const glossaryText = '| English | 中文 | 来源 |\n| --- | --- | --- |\n| attention | 注意力 | ' + sourceUrl + ' |'
   const queries = ['attention NLP 中文术语', 'context window 中文术语']
@@ -207,35 +213,81 @@ test('Studio researches terminology once and delivers the glossary to independen
     const names = state.tools?.map(tool => tool.function.name) ?? []
     const turns = state.messages.filter(item => item.role === 'tool').length
     mockCalls.push({ model: state.model, turns, names, messages: state.messages })
-    if (names.includes('translate_with_subagent') && state.messages.some(message =>
-      message.role === 'user' && JSON.stringify(message.content).includes('请继续检查现有译稿。'))) {
-      await delay(200)
-      sendTurn(response, state.model, { text: '已继续检查现有译稿。' })
+    const userMessages = state.messages.filter(message => message.role === 'user')
+    function textOf(content: unknown) {
+      if (typeof content === 'string') return content
+      const parts = z.array(z.object({ text: z.string() })).safeParse(content)
+      return parts.success ? parts.data.map(part => part.text).join('') : ''
+    }
+    const initial = textOf(userMessages[0]?.content)
+    const latest = textOf(userMessages.at(-1)?.content)
+    const childResult = z.object({ agentId: z.uuid(), summary: z.string() })
+    const toolMessages = state.messages.filter(message => message.role === 'tool')
+    const children = toolMessages.flatMap(message => {
+      try {
+        const result = childResult.safeParse(JSON.parse(textOf(message.content)))
+        return result.success ? [result.data] : []
+      } catch {
+        return []
+      }
+    })
+    const firstTranslatorId = children[0]?.agentId
+    if (names.includes('spawn_subagent') && latest === '请继续检查现有译稿。') {
+      if (!children.some(child => child.summary === '已完成第二次修订。')) {
+        await delay(200)
+        sendTurn(response, state.model, {
+          tool: 'send_subagent_message', args: { agentId: firstTranslatorId, message: '再核对第二句。' },
+        })
+      } else if (!toolMessages.some(message => textOf(message.content).includes(finalPdfPath))) {
+        sendTurn(response, state.model, { tool: 'publish_pdf', args: { path: draftPdf } })
+      } else {
+        sendTurn(response, state.model, { text: '已继续检查现有译稿。' })
+      }
       return
     }
-    const translationOutput = JSON.stringify(state.messages.find(item => item.role === 'user')).includes(translatedSecond)
-      ? translatedSecond : translated
-    const action = names.includes('translate_with_subagent') ? [
+    const translationOutput = initial.includes(translatedSecond) ? translatedSecond : translated
+    if (state.model === 'mock-translator' && latest === '先修正术语。') {
+      sendTurn(response, state.model, turns === 3
+        ? { tool: 'edit', args: { path: translated, edits: [{ oldText: '测试学术译稿。', newText: '已统一术语。' }] } }
+        : { text: '已完成第一次修订。' })
+      return
+    }
+    if (state.model === 'mock-translator' && latest === '再核对第二句。') {
+      sendTurn(response, state.model, [
+        { tool: 'read', args: { path: translated } },
+        { tool: 'edit', args: { path: translated, edits: [{ oldText: '已统一术语。', newText: '修订后的学术译稿。' }] } },
+        { text: '已完成第二次修订。' },
+      ][turns - 4])
+      return
+    }
+    const action = names.includes('spawn_subagent') ? [
       { tool: 'fetch_arxiv_source', args: {} },
-      { tool: 'translate_with_subagent', args: { input: file, output: translated, task: 'Translate this text.' } },
-      { tool: 'translate_with_subagent', args: { input: file, output: translatedSecond, task: 'Translate another fragment.' } },
+      { tool: 'spawn_subagent', args: { agent: 'translator', task: `翻译 ${file}，写入 ${translated}。` } },
+      { tool: 'read', args: { path: translated } },
+      { tool: 'send_subagent_message', args: { agentId: firstTranslatorId, message: '先修正术语。' } },
+      { tool: 'spawn_subagent', args: { agent: 'terminology', task: `研究 ${file}，把词表存到 ${glossaryPath}。` } },
+      { tool: 'spawn_subagent', args: { agent: 'translator', task: `参考 ${glossaryPath} 翻译 ${file}，写入 ${translatedSecond}。` } },
+      { tool: 'spawn_subagent', args: { agent: 'worker', task: '检查排版路线。' } },
       { tool: 'ls', args: { path: 'output' } },
       { tool: 'write', args: { path: 'output/layout-notes.md', content: '测试版式记录' } },
       { tool: 'write', args: { path: '../escaped.md', content: 'outside' } },
       { tool: 'write', args: { path: 'output/tex/link/nested/escaped.md', content: 'outside' } },
       { text: '译稿已保存。' },
-    ][turns] : names.includes('ls') ? [
-      { tool: 'read', args: { path: file } },
-      { tool: 'write', args: { path: translated, content: 'outside glossary scope' } },
-      ...(names.includes('search_terminology') ? queries.map(query => ({ tool: 'search_terminology', args: { query } })) : []),
-      { tool: 'write', args: { path: glossaryPath, content: names.includes('search_terminology') ? glossaryText : 'attention：注意力（待核验）' } },
-      { text: '词表已保存。' },
-    ][turns] : [
+    ][turns] : state.model === 'mock-translator' ? [
+      ...(initial.includes(glossaryPath) ? [{ tool: 'read', args: { path: glossaryPath } }] : []),
       { tool: 'read', args: { path: file, offset: 1, limit: 1 } },
       { tool: 'write', args: { path: translationOutput, content: 'An “academic” test.' } },
       { tool: 'edit', args: { path: translationOutput, edits: [{ oldText: 'An "academic" test.', newText: '测试学术译稿。' }] } },
       { text: '完成翻译。' },
-    ][turns]
+    ][turns] : initial === '检查排版路线。'
+      ? { text: '已检查排版路线。' }
+      : [
+        { tool: 'read', args: { path: file } },
+        { tool: 'write', args: { path: file, content: 'cannot overwrite the original' } },
+        ...(names.includes('search_terminology') ? queries.map(query => ({ tool: 'search_terminology', args: { query } })) : []),
+        { tool: 'write', args: { path: glossaryPath, content: names.includes('search_terminology') ? glossaryText : 'attention：注意力（待核验）' } },
+        { text: '词表已保存。' },
+      ][turns]
     sendTurn(response, state.model, action)
   })
   fake.listen(0, '127.0.0.1')
@@ -343,10 +395,12 @@ test('Studio researches terminology once and delivers the glossary to independen
   assert.equal(detail.delegated, 2)
   const glossaryDone = detail.activity.findIndex(entry => entry.agent === '术语子 Agent' && entry.kind === 'done')
   const firstTranslation = detail.activity.findIndex(entry => entry.agent === '翻译子 Agent' && entry.kind === 'delegate')
-  assert.ok(glossaryDone >= 0 && firstTranslation > glossaryDone)
+  assert.ok(firstTranslation >= 0 && glossaryDone > firstTranslation)
   const translatorStarts = mockCalls.filter(call => call.model === 'mock-translator' && call.turns === 0)
   assert.equal(translatorStarts.length, 2)
-  assert.ok(translatorStarts.every(call => JSON.stringify(call.messages).includes(sourceUrl)))
+  assert.ok(translatorStarts.every(call => !JSON.stringify(call.messages).includes(sourceUrl)))
+  assert.ok(mockCalls.some(call => call.model === 'mock-translator' && JSON.stringify(call.messages).includes(sourceUrl)))
+  assert.ok(detail.activity.some(entry => entry.agent === '通用子 Agent' && entry.kind === 'done'))
   assert.ok(mockCalls.some(call => call.names.includes('search_terminology') &&
     JSON.stringify(call.messages).includes('机器翻译中的 attention 常译为注意力。')))
   assert.equal(detail.cwd, join(root, 'paper-jobs', job.id))
@@ -354,10 +408,10 @@ test('Studio researches terminology once and delivers the glossary to independen
   assert.ok(detail.activity.some(entry => entry.kind === 'error' &&
     entry.message === 'fetch_arxiv_source' && entry.detail?.includes('没有 arXiv ID')))
   const leadTools = mockCalls.find(call => call.model === 'mock-lead')?.names ?? []
-  assert.ok(['translate_with_subagent', 'xelatex', 'latexmk'].every(name => leadTools.includes(name)))
+  assert.ok(['spawn_subagent', 'send_subagent_message', 'fetch_original_pdf', 'publish_pdf', 'xelatex', 'latexmk'].every(name => leadTools.includes(name)))
   assert.ok(!leadTools.includes('bash'))
   assert.deepEqual(mockCalls.find(call => call.model === 'mock-translator')?.names.sort(),
-    ['edit', 'read', 'write'])
+    ['edit', 'ls', 'read', 'write'])
   assert.match(JSON.stringify(mockCalls), /An academic translation test/)
   assert.equal(detail.activity.filter(entry => entry.kind === 'error' && entry.message === 'write').length, 3)
   assert.deepEqual(await readdir(root), ['paper-jobs'])
@@ -368,7 +422,7 @@ test('Studio researches terminology once and delivers the glossary to independen
   const glossaryDownload = await request(endpoint + '/artifact?path=' + encodeURIComponent(glossaryPath))
   assert.equal(await glossaryDownload.text(), glossaryText)
   const download = await request(endpoint + '/artifact?path=' + encodeURIComponent(translated))
-  assert.equal(await download.text(), '测试学术译稿。')
+  assert.equal(await download.text(), '已统一术语。')
   assert.ok(detail.artifacts.includes('output/layout-notes.md'))
   assert.equal(detail.finalPdf, undefined)
   assert.equal((await request(endpoint + '/pdf/translated')).status, 404)
@@ -378,15 +432,10 @@ test('Studio researches terminology once and delivers the glossary to independen
   assert.equal(await readFile(join(job.cwd, 'inputs/pdf/original.pdf'), 'utf8'), originalPdf)
 
   const finalPdf = { status: 'compiled', path: finalPdfPath } as const
-  await writeFile(join(job.cwd, finalPdf.path), translatedPdf)
-  await saveJson(join(job.cwd, 'job.json'), { ...detail, finalPdf, status: 'completed' })
-  const completed = jobDetailSchema.parse(await (await request(endpoint)).json())
-  assert.deepEqual(completed.finalPdf, finalPdf)
-  const finalDownload = await request(endpoint + '/pdf/translated?download=1')
-  assert.match(finalDownload.headers.get('content-disposition') ?? '', /^attachment/)
-  assert.equal(await finalDownload.text(), translatedPdf)
+  await writeFile(join(job.cwd, draftPdf), translatedPdf)
+  assert.equal((await request(endpoint + '/pdf/translated')).status, 404)
 
-  assert.equal(completed.canContinue, true)
+  assert.equal(detail.canContinue, true)
   for (const [message, target] of [['read', file], ['write', translated], ['edit', translated]]) {
     assert.ok(detail.activity.some(entry => entry.kind === 'tool_done' && entry.message === message && entry.target === target))
   }
@@ -400,7 +449,15 @@ test('Studio researches terminology once and delivers the glossary to independen
   assert.equal(after.status, 'completed', after.error ?? after.status)
   assert.equal(after.summary, '已继续检查现有译稿。')
   assert.equal(after.delegated, detail.delegated)
+  assert.equal(await readFile(join(job.cwd, translated), 'utf8'), '修订后的学术译稿。')
+  assert.equal((await readdir(join(job.cwd, 'sessions/translator'))).length, 2)
+  const revision = mockCalls.find(call => call.model === 'mock-translator' && JSON.stringify(call.messages).includes('再核对第二句。'))
+  assert.match(JSON.stringify(revision?.messages), /完成翻译。/)
+  assert.match(JSON.stringify(revision?.messages), /已完成第一次修订。/)
   assert.deepEqual(after.finalPdf, finalPdf)
+  const finalDownload = await request(endpoint + '/pdf/translated?download=1')
+  assert.match(finalDownload.headers.get('content-disposition') ?? '', /^attachment/)
+  assert.equal(await finalDownload.text(), translatedPdf)
   assert.equal((await readdir(join(job.cwd, 'sessions/coordinator'))).length, 1)
   const resumedMessages = mockCalls.at(-1)?.messages
   assert.match(JSON.stringify(resumedMessages), /译稿已保存。/)

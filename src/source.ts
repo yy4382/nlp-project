@@ -292,7 +292,7 @@ export async function runLatexmk(cwd: string, args: string[], compiler: TexCompi
     '-norc', '-latexoption=-no-shell-escape', ...args,
   ], signal)
   return {
-    finalPdf: jobName ? await publishTexPdf(cwd, tree, join(buildDirectory, directory, jobName + '.pdf')) : undefined,
+    pdf: jobName ? join('output/tex', buildDirectory, directory, jobName + '.pdf') : undefined,
     log: (stdout + stderr).slice(-2500),
   }
 }
@@ -316,7 +316,7 @@ export async function runXeLaTeX(cwd: string, args: string[], compiler: TexCompi
   const { stdout, stderr } = await runTex(cwd, tree, compiler, 'xelatex', ['-no-shell-escape', ...args], signal)
   const output = stdout.match(/^Output written on "?([^"\n]+\.pdf)"? \(/m)?.[1]
   return {
-    finalPdf: output ? await publishTexPdf(cwd, tree, output) : undefined,
+    pdf: output ? join('output/tex', output) : undefined,
     log: (stdout + stderr).slice(-2500),
   }
 }
@@ -365,9 +365,19 @@ async function runTex(
   }
 }
 
-async function publishTexPdf(cwd: string, tree: string, output: string) {
-  const pdf = await insideExisting(tree, output)
+export async function publishTexPdf(cwd: string, path: string) {
+  const prefix = 'output/tex/'
+  if (!path.startsWith(prefix) || !path.toLowerCase().endsWith('.pdf')) throw new Error('请选择 output/tex/ 下的 PDF。')
+  const tree = await insideExisting(cwd, 'output/tex')
+  const pdf = await insideExisting(tree, path.slice(prefix.length))
   if (!(await readFile(pdf)).subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new Error('编译没有生成有效 PDF。')
-  await cp(pdf, await insideWrite(cwd, finalPdfPath))
+  const destination = await insideWrite(cwd, finalPdfPath)
+  const staging = destination + '.' + randomUUID() + '.tmp'
+  try {
+    await cp(pdf, staging)
+    await rename(staging, destination)
+  } finally {
+    await rm(staging, { force: true })
+  }
   return { status: 'compiled', path: finalPdfPath } satisfies NonNullable<Job['finalPdf']>
 }

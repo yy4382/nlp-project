@@ -11,9 +11,12 @@ export const createJobSchema = z.object({ source: z.string(), template: z.string
 export const continueJobSchema = z.object({ prompt: z.string().trim().min(1).max(6000) })
 export type CreateJobInput = z.infer<typeof createJobSchema>
 
+export const subagentRoles = ['translator', 'terminology', 'worker'] as const
+export type SubagentRole = typeof subagentRoles[number]
+
 export const activitySchema = z.object({
   at: z.iso.datetime(),
-  agent: z.enum(['主 Agent', '术语子 Agent', '翻译子 Agent', '系统']),
+  agent: z.enum(['主 Agent', '术语子 Agent', '翻译子 Agent', '通用子 Agent', '系统']),
   kind: z.enum(['start', 'tool', 'tool_done', 'delegate', 'done', 'completed', 'review', 'error']),
   message: z.string(),
   detail: z.string().optional(),

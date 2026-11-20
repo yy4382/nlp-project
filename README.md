@@ -1,13 +1,35 @@
 # Paper Studio
 
-用 Pi Coding Agent 翻译论文并还原学术排版。主 Agent 调查来源、选择排版路线并检查产物。具体翻译由独立的 Pi 子 Agent 执行。术语子 Agent 会在翻译前研究常见中文译法。工作台显示委派、工具活动和产物。
+用 Pi Coding Agent 翻译论文并还原学术排版。主 Agent 调查来源、选择排版路线并检查产物。具体翻译由独立的 Pi 子 Agent 执行。主 Agent 可以按需委派术语研究。工作台显示委派、工具活动和产物。
+
+## 翻译流程
+
+一篇可对照阅读的中文论文，既要译准正文，也要让读者能沿着公式、图表和引用核对原文。主 Agent 先判断原稿中哪些结构可以沿用，再把需要翻译的正文交给子 Agent。
+
+```mermaid
+flowchart TD
+    Input["提交 arXiv ID 或论文链接"] --> Source{"主 Agent 能取得同版本 TeX 吗？"}
+    Source -->|能| Reuse["复制源码与依赖，沿用原模板"]
+    Source -->|只有 PDF| Rebuild["提取正文与版式，套用官方模板<br/>或依原件重建排版"]
+    Reuse --> Assign["主 Agent 划定待译范围"]
+    Rebuild --> Assign
+    Assign --> Translate["翻译子 Agent 翻译正文<br/>保留公式、标签和引用"]
+    Assign -.->|术语需要查证| Terms["术语子 Agent 查证译法并记录依据"]
+    Terms -.->|提供词表| Translate
+    Translate --> Review{"主 Agent 审校译稿"}
+    Review -->|需要返修：反馈给原会话| Translate
+    Review -->|通过| Compile["主 Agent 编译译稿"]
+    Compile -->|生成 PDF| Publish["主 Agent 检查产物，选定最终 PDF"]
+    Publish --> Read["在工作台并排阅读原文与译文"]
+    Compile -->|缺少编译工具| Draft["交付 TeX 译稿，待排版验收"]
+```
 
 ## 用户快速开始
 
 需要 Node.js 22.19+ 和此私有仓库的访问权限。已用 GitHub CLI 登录的成员可以先运行 `gh auth setup-git` 配置 Git 凭据。使用默认模型翻译时，在启动终端中设置 `DEEPSEEK_API_KEY`。
 
 ```bash
-npx --yes --package=git+https://github.com/yy4382/nlp-project.git#pi-studio paper-translate
+npx --yes --package=git+https://github.com/yy4382/nlp-project.git#main paper-translate
 ```
 
 1. 在打开的工作台中选择工作目录。点击「使用当前目录」可选中运行命令时所在的目录。
@@ -21,7 +43,7 @@ npx --yes --package=git+https://github.com/yy4382/nlp-project.git#pi-studio pape
 使用 Node.js 22.19+ 和 pnpm 12.15.0。首次从私有仓库克隆时，先按上节配置 Git 凭据。
 
 ```bash
-git clone --branch pi-studio https://github.com/yy4382/nlp-project.git
+git clone https://github.com/yy4382/nlp-project.git
 cd nlp-project
 pnpm install --frozen-lockfile
 pnpm dev
@@ -44,7 +66,7 @@ pnpm start --no-open --port 0
 
 本地运行时，`pnpm dev` 和 `pnpm start` 会读取项目目录里的 `.env`。在其中设置 `DEEPSEEK_API_KEY` 后，各 Agent 默认使用 `deepseek/deepseek-flash`。通过 npx 运行时，在启动终端中设置环境变量。
 
-Paper Studio 在各工作目录的 `paper-jobs/.pi/` 下使用独立的 Pi 配置。要使用自定义模型或持久凭据，在该目录放置独立的 `models.json`、`auth.json` 和 `settings.json`。个人 Pi 的配置路径独立。可用以下环境变量覆盖两个角色的模型，格式为 `provider/model-id`。术语子 Agent 使用主 Agent 的模型。翻译子 Agent 缺省时也使用主 Agent 的模型。
+Paper Studio 在各工作目录的 `paper-jobs/.pi/` 下使用独立的 Pi 配置。要使用自定义模型或持久凭据，在该目录放置独立的 `models.json`、`auth.json` 和 `settings.json`。个人 Pi 的配置路径独立。可用以下环境变量覆盖两个角色的模型，格式为 `provider/model-id`。术语与通用子 Agent 使用主 Agent 的模型。翻译子 Agent 缺省时也使用主 Agent 的模型。
 
 ```bash
 export PAPER_AGENT_COORDINATOR_MODEL='provider/coordinator-model'
@@ -66,7 +88,7 @@ PAPER_AGENT_TEX_IMAGE=paper-studio-tex pnpm start
 
 编译容器在断网模式下只挂载任务的 TeX 副本。未检测到编译环境时，已生成的译稿会保留，任务标记为待排版验收。Pi 会将所读论文片段发给配置的模型服务，会议查询会将用于检索的论文标题发送给 Crossref。
 
-编译成功后，任务详情会显示「下载最终 PDF」以及可独立翻页的原文、译文对比阅读器。已有任务如果尚未缓存原文 PDF，打开预览时会从任务的原始链接下载。主 Agent 的总结以 Markdown 显示，包括表格、列表和代码。
+主 Agent 通过 `publish_pdf` 选定交付版本后，任务详情会显示「下载最终 PDF」以及可独立翻页的原文、译文对比阅读器。已有任务如果尚未缓存原文 PDF，打开预览时会从任务的原始链接下载。主 Agent 的总结以 Markdown 显示，包括表格、列表和代码。
 
 ## 两条排版路线
 
@@ -79,7 +101,7 @@ PAPER_AGENT_TEX_IMAGE=paper-studio-tex pnpm start
 
 `inputs/` 保存原始材料和提取结果，`output/tex/` 是排版工作副本，`output/fragments/` 存放分段译稿，`output/layout-notes.md` 记录所用模板的证据和版式差异。各 Agent 分别保存 Pi 会话到 `sessions/`，工作台从 `activity.jsonl` 显示工具和委派事件。
 
-首次委派翻译前，术语子 Agent 读取论文并保存 `output/glossary.md`。有 DeepSeek 凭据时，它使用 Search API 查找中文资料，为推荐译法记录依据链接。每个翻译片段使用同一份词表。缺少搜索凭据或依据不足时，词条标记为待核验。搜索只发送术语查询，每次返回有效结果的请求按 ¥0.005 估算，计入任务费用。 [DeepSeek Search API 与计费](https://api-docs.deepseek.com/zh-cn/guides/search/#计费)
+主 Agent 可用 `spawn_subagent` 委派术语研究，并让翻译子 Agent 读取 `output/glossary.md`。有 DeepSeek 凭据时，它使用 Search API 查找中文资料，为推荐译法记录依据链接。翻译委派可以指定词表路径和待译范围。缺少搜索凭据或依据不足时，词条标记为待核验。搜索只发送术语查询，每次返回有效结果的请求按 ¥0.005 估算，计入任务费用。 [DeepSeek Search API 与计费](https://api-docs.deepseek.com/zh-cn/guides/search/#计费)
 
 任务详情从主、子 Agent 的 Pi 会话汇总 token、缓存命中率和费用。命中率按缓存读取 token 占总输入 token 的比例计算。直连 DeepSeek 时，按当前官方人民币单价和每次请求的北京时间计算峰谷费用。法定假日日历覆盖 2026 和 2027 年。其他服务商按 Pi 记录的美元金额换算，默认估算汇率为 7.2，可用 `PAPER_AGENT_USD_CNY_RATE` 设置。历史任务也按当前价目表估算。 [DeepSeek 人民币价目表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [全国年节及纪念日放假办法](https://xzfg.moj.gov.cn/law/download?LawID=1737&type=pdf)
 

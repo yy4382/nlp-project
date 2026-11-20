@@ -1,7 +1,7 @@
 import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { parseSessionEntries, type FileEntry } from '@earendil-works/pi-coding-agent'
-import type { JobUsage } from './contracts.ts'
+import { subagentRoles, type JobUsage } from './contracts.ts'
 import { hasErrorCode } from './errors.ts'
 import { deepseekCostCny } from './deepseek-pricing.ts'
 
@@ -15,7 +15,7 @@ function entryUsage(entry: FileEntry) {
 export async function readJobUsage(cwd: string, glossarySearchRequests = 0): Promise<JobUsage | undefined> {
   const configuredRate = Number(process.env.PAPER_AGENT_USD_CNY_RATE)
   const usdToCny = Number.isFinite(configuredRate) && configuredRate > 0 ? configuredRate : 7.2
-  const sessions = await Promise.all(['coordinator', 'terminology', 'translator'].map(async role => {
+  const sessions = await Promise.all(['coordinator', ...subagentRoles].map(async role => {
     const directory = join(cwd, 'sessions', role)
     const files = await readdir(directory, { withFileTypes: true }).catch(error => {
       if (hasErrorCode(error, 'ENOENT')) return []

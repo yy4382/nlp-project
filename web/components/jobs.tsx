@@ -21,6 +21,7 @@ const statusLabels: Record<Job['status'], string> = {
 }
 const toolLabels: Record<string, string | undefined> = {
   fetch_arxiv_source: '获取 arXiv TeX 源码',
+  fetch_original_pdf: '下载原文 PDF',
   extract_paper_pdf: '提取 PDF 文本和坐标',
   find_publication_venue: '查询发表会议',
   inspect_public_page: '查证来源或会议页面',
@@ -28,6 +29,9 @@ const toolLabels: Record<string, string | undefined> = {
   prepare_tex_workspace: '创建 TeX 工作副本',
   search_terminology: '搜索专业术语',
   translate_with_subagent: '翻译论文',
+  spawn_subagent: '启动子 Agent',
+  send_subagent_message: '向子 Agent 发送消息',
+  publish_pdf: '交付译文 PDF',
   latexmk: '运行 latexmk',
   xelatex: '运行 XeLaTeX',
   compile_translated_tex: '编译中文 PDF',
@@ -97,7 +101,7 @@ function visibleActivity(entries: ActivityEntry[]) {
 }
 
 const roleNames: Record<ActivityEntry['agent'], string> = {
-  '主 Agent': '协调', '术语子 Agent': '术语', '翻译子 Agent': '翻译', '系统': '系统',
+  '主 Agent': '协调', '术语子 Agent': '术语', '翻译子 Agent': '翻译', '通用子 Agent': '协作', '系统': '系统',
 }
 
 function activityMessage(entry: ActivityEntry) {
