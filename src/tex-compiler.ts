@@ -4,7 +4,7 @@ import { delimiter, isAbsolute, join } from 'node:path'
 
 export type TexCompiler =
   | { kind: 'docker'; image: string }
-  | { kind: 'local'; latexmk: string; path: string }
+  | { kind: 'local'; xelatex: string; latexmk?: string; path: string }
 
 async function executable(file: string) {
   try {
@@ -32,27 +32,18 @@ export async function resolveTexCompiler(): Promise<TexCompiler | undefined> {
   if (image) return { kind: 'docker', image }
   if (process.platform !== 'darwin' && process.platform !== 'linux') return
 
-  const systemPath = [...new Set([
+  const path = [...new Set([
     ...(process.env.PATH ?? '').split(delimiter).filter(dir => isAbsolute(dir)),
+    ...(process.platform === 'darwin' ? ['/Library/TeX/texbin'] : []),
     '/usr/local/bin', '/usr/bin', '/bin',
+    ...await texLiveDirectories(),
   ])]
   async function find(command: string) {
-    for (const dir of systemPath) {
+    for (const dir of path) {
       const file = join(dir, command)
       if (await executable(file)) return file
     }
   }
-  const [latexmk, xelatex] = await Promise.all([find('latexmk'), find('xelatex')])
-  if (latexmk && xelatex) return { kind: 'local', latexmk, path: systemPath.join(delimiter) }
-
-  const standalone = [
-    ...(process.platform === 'darwin' ? ['/Library/TeX/texbin'] : []),
-    ...await texLiveDirectories(),
-  ]
-  for (const dir of standalone) {
-    const latexmk = join(dir, 'latexmk')
-    if (await executable(latexmk) && await executable(join(dir, 'xelatex'))) {
-      return { kind: 'local', latexmk, path: [dir, ...systemPath].join(delimiter) }
-    }
-  }
+  const [xelatex, latexmk] = await Promise.all([find('xelatex'), find('latexmk')])
+  if (xelatex) return { kind: 'local', xelatex, latexmk, path: path.join(delimiter) }
 }

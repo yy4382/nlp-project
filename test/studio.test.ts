@@ -12,7 +12,7 @@ import { finalPdfPath, glossaryPath, jobDetailSchema, jobSchema } from '../src/c
 import { loadPaperModels } from '../src/pi-profile.ts'
 import { piProfilePath, saveJson, selectWorkspace } from '../src/workspace.ts'
 import { runJob } from '../src/agent.ts'
-import { compileTex, inspectPage, paperInput, prepareTex, unpack } from '../src/source.ts'
+import { inspectPage, paperInput, prepareTex, runLatexmk, runXeLaTeX, unpack } from '../src/source.ts'
 import { resolveTexCompiler } from '../src/tex-compiler.ts'
 import { launchStudio } from '../src/server.ts'
 import { readJobUsage } from '../src/usage.ts'
@@ -104,21 +104,26 @@ function sendTurn(response: ServerResponse, model: string, action?: ModelAction)
   response.end('data: [DONE]\n\n')
 }
 
-test('finds a native TeX compiler and publishes the compiled PDF', { skip: process.platform === 'win32' }, async t => {
+test('passes TeX arguments to both native compilers and publishes their PDFs', { skip: process.platform === 'win32' }, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'paper-tex-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const bin = join(root, 'bin')
   const tree = join(root, 'output/tex/nested')
   await Promise.all([mkdir(bin), mkdir(tree, { recursive: true })])
   await writeFile(join(tree, 'main paper.tex'), 'Test TeX')
-  await writeFile(join(bin, 'xelatex'), '#!/bin/sh\nexit 0\n', { mode: 0o700 })
+  await writeFile(join(bin, 'xelatex'), [
+    '#!/bin/sh',
+    'printf "%s\\n" "$@" > xelatex-argv.txt',
+    'printf "%s\\n" "%PDF-1.7 xelatex fixture" > "agent draft.pdf"',
+    `printf "%s\\n" 'Output written on "agent draft.pdf" (1 page).'`,
+  ].join('\n'), { mode: 0o700 })
   await writeFile(join(bin, 'latexmk'), [
     '#!/bin/sh',
-    '[ "$1" = "-norc" ] && [ "$4" = "-latexoption=-no-shell-escape" ] || exit 1',
-    '[ "$8" = "./main paper.tex" ] && [ -f "$8" ] || exit 1',
+    'printf "%s\\n" "$@" > latexmk-argv.txt',
+    '[ -f "nested/main paper.tex" ] || exit 1',
     'command -v xelatex >/dev/null || exit 1',
     '[ -d "$TEXMFVAR" ] && [ "$TEXMFVAR" = "$TMPDIR" ] || exit 1',
-    'printf "%s\\n" "%PDF-1.7" > paper-translated.pdf',
+    'printf "%s\\n" "%PDF-1.7" > nested/paper-translated.pdf',
   ].join('\n'), { mode: 0o700 })
 
   const env = { PATH: process.env.PATH, PAPER_AGENT_TEX_IMAGE: process.env.PAPER_AGENT_TEX_IMAGE }
@@ -134,10 +139,27 @@ test('finds a native TeX compiler and publishes the compiled PDF', { skip: proce
   const compiler = await resolveTexCompiler()
   assert.equal(compiler?.kind, 'local')
   assert.equal(compiler.latexmk, join(bin, 'latexmk'))
-  const result = await compileTex(root, 'nested/main paper.tex', compiler)
-  assert.equal(result.finalPdf.path, finalPdfPath)
+  const latexmkArgs = ['-xelatex', '-outdir=nested', '-jobname=paper-translated', 'nested/main paper.tex']
+  const result = await runLatexmk(root, latexmkArgs, compiler)
+  assert.equal(result.finalPdf?.path, finalPdfPath)
+  const latexmkArgv = await readFile(join(root, 'output/tex/latexmk-argv.txt'), 'utf8')
+  assert.deepEqual(latexmkArgv.trimEnd().split('\n'), ['-norc', '-latexoption=-no-shell-escape', ...latexmkArgs])
+  const nested = await runLatexmk(root, ['-xelatex', '-cd', '-jobname=paper-translated', 'nested/main paper.tex'], compiler)
+  assert.equal(nested.finalPdf?.path, finalPdfPath)
+  await assert.rejects(runLatexmk(root, ['-e', ...latexmkArgs], compiler), /不可用/)
+  await assert.rejects(runLatexmk(root, ['-xelatex=other', ...latexmkArgs], compiler), /不可用/)
   assert.equal(await readFile(join(root, finalPdfPath), 'utf8'), '%PDF-1.7\n')
   assert.deepEqual((await readdir(join(root, 'output'))).sort(), ['paper-translated.pdf', 'tex'])
+
+  const args = ['-file-line-error', '-jobname=agent draft', 'nested/main paper.tex']
+  const direct = await runXeLaTeX(root, args, compiler)
+  assert.equal(direct.finalPdf?.path, finalPdfPath)
+  const argv = await readFile(join(root, 'output/tex/xelatex-argv.txt'), 'utf8')
+  assert.deepEqual(argv.trimEnd().split('\n'), ['-no-shell-escape', ...args])
+  assert.equal(await readFile(join(root, finalPdfPath), 'utf8'), '%PDF-1.7 xelatex fixture\n')
+  await assert.rejects(runXeLaTeX(root, ['--shell-escape', ...args], compiler), /由工作台管理/)
+  await assert.rejects(runXeLaTeX(root, ['-output-driver=other', ...args], compiler), /由工作台管理/)
+  await assert.rejects(runXeLaTeX(root, ['-jobname', '../outside', 'nested/main paper.tex'], compiler), /由工作台管理/)
 
   process.env.PAPER_AGENT_TEX_IMAGE = 'paper-studio-tex'
   assert.deepEqual(await resolveTexCompiler(), { kind: 'docker', image: 'paper-studio-tex' })
@@ -233,6 +255,7 @@ test('Studio researches terminology once and delivers the glossary to independen
   t.mock.method(process, 'cwd', () => root)
   const env = {
     DEEPSEEK_API_KEY: 'test-terminology-key',
+    PAPER_AGENT_TEX_IMAGE: 'paper-studio-tex-fixture',
     PAPER_AGENT_COORDINATOR_MODEL: 'example/mock-lead',
     PAPER_AGENT_TRANSLATOR_MODEL: 'example/mock-translator',
     PAPER_AGENT_USD_CNY_RATE: '7.2',
@@ -319,7 +342,9 @@ test('Studio researches terminology once and delivers the glossary to independen
   assert.ok(detail.activity.some(entry => entry.agent === '翻译子 Agent' && entry.kind === 'done'))
   assert.ok(detail.activity.some(entry => entry.kind === 'error' &&
     entry.message === 'fetch_arxiv_source' && entry.detail?.includes('没有 arXiv ID')))
-  assert.ok(mockCalls.find(call => call.model === 'mock-lead')?.names.includes('translate_with_subagent'))
+  const leadTools = mockCalls.find(call => call.model === 'mock-lead')?.names ?? []
+  assert.ok(['translate_with_subagent', 'xelatex', 'latexmk'].every(name => leadTools.includes(name)))
+  assert.ok(!leadTools.includes('bash'))
   assert.deepEqual(mockCalls.find(call => call.model === 'mock-translator')?.names.sort(),
     ['edit', 'read', 'write'])
   assert.match(JSON.stringify(mockCalls), /An academic translation test/)
