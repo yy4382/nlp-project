@@ -2,27 +2,43 @@
 
 用 Pi Coding Agent 翻译论文并还原学术排版。主 Agent 调查来源、选择排版路线并检查产物。具体翻译由独立的 Pi 子 Agent 执行。两个角色可使用不同模型，工作台显示委派、工具活动和产物。
 
-## 启动
+## 用户快速开始
 
-需要 Node.js 22.19+。GitHub 私有仓库的成员可以用已配置 Git 凭据的终端运行：
+需要 Node.js 22.19+ 和此私有仓库的访问权限。已用 GitHub CLI 登录的成员可以先运行 `gh auth setup-git` 配置 Git 凭据。使用默认模型翻译时，在启动终端中设置 `DEEPSEEK_API_KEY`。
 
 ```bash
-gh auth setup-git
 npx --yes --package=git+https://github.com/yy4382/nlp-project.git#pi-studio paper-translate
 ```
 
-本地开发使用 pnpm 12.15.0。通过 GitHub 运行上面的 `npx` 命令时无需安装 pnpm。
+1. 在打开的工作台中选择工作目录。点击「使用当前目录」可选中运行命令时所在的目录。
+2. 输入 arXiv ID、arXiv 链接或 PDF 链接，然后创建任务。
+3. 在任务详情查看产物。编译完成后可以下载译文 PDF，或并排阅读原文和译文。
+
+也可以在启动命令末尾加 `--workspace <path>` 直接指定目录，或加 `--no-open` 只打印工作台地址。默认地址是 `http://127.0.0.1:7367`，可通过 `--port <number>` 修改。工作台按浏览器地址记住目录，点击「取消选择」可清除记录。每次任务的文件保存在 `paper-jobs/<id>/`。
+
+## 开发者快速开始
+
+使用 Node.js 22.19+ 和 pnpm 12.15.0。首次从私有仓库克隆时，先按上节配置 Git 凭据。
 
 ```bash
+git clone --branch pi-studio https://github.com/yy4382/nlp-project.git
+cd nlp-project
 pnpm install --frozen-lockfile
 pnpm dev
-pnpm check
-pnpm test
 ```
 
-在工作台输入目录路径，或点击「使用当前目录」选择启动命令所在目录。保存时会创建缺失的目录及其父目录。浏览器会记住上次选择的目录，点击「取消选择」会清除记录。重启后请用同一个浏览器访问默认的 `http://127.0.0.1:7367`。指定其他 `--port` 时，浏览器会按地址分别记忆。可用 `--workspace <path>` 为本次启动指定目录，或用 `--no-open` 只打印本地访问地址。每个任务建立一个 `paper-jobs/<id>/`，执行记录和产物均可在工作台查看。
+打开终端打印的地址查看工作台。Fastify 后端由 Node 监听文件变化，React 前端由 Vite 提供热更新。测试真实翻译时，在仓库根目录的 `.env` 中设置 `DEEPSEEK_API_KEY`。
 
-`pnpm dev` 启动 TypeScript 后端和支持热更新的 Vite 工作台。发布构建用 `pnpm build`，再用 `pnpm start --no-open` 验证构建产物。后端使用 Fastify 和 tsdown，前端使用 React、TanStack Query、Tailwind CSS 和 shadcn/ui 的 Base UI 组件。
+运行检查与预览发布构建：
+
+```bash
+pnpm check
+pnpm test
+pnpm build
+pnpm start --no-open --port 0
+```
+
+`--port 0` 会分配一个空闲端口。打开最后一条命令打印的地址即可预览发布构建。
 
 ## 模型和本地工具
 
