@@ -1,9 +1,9 @@
 import { Dialog } from '@base-ui/react/dialog'
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { glossaryPath, type Job, type JobDetail, type JobUsage } from '../../src/contracts.ts'
+import { Tabs } from '@base-ui/react/tabs'
+import { lazy, Suspense, useState } from 'react'
+import { glossaryPath, type Job, type JobDetail, type ActivityEntry, type JobUsage } from '../../src/contracts.ts'
 import { Badge } from './ui/badge.tsx'
 import { Button } from './ui/button.tsx'
-import { Card } from './ui/card.tsx'
 
 const statusLabels: Record<Job['status'], string> = {
   running: '运行中',
@@ -20,7 +20,7 @@ const toolLabels: Record<string, string | undefined> = {
   fetch_venue_template: '获取会议 TeX 模板',
   prepare_tex_workspace: '创建 TeX 工作副本',
   search_terminology: '搜索专业术语',
-  translate_with_subagent: '委派翻译子 Agent',
+  translate_with_subagent: '翻译论文',
   latexmk: '运行 latexmk',
   xelatex: '运行 XeLaTeX',
   compile_translated_tex: '编译中文 PDF',
@@ -44,14 +44,9 @@ const yuan = new Intl.NumberFormat('zh-CN', {
 })
 
 function Usage({ usage }: { usage: JobUsage }) {
-  const { input, output, cacheRead, cacheWrite, costCny, deepseekCostCny, searchCostCny, usdToCny } = usage
-  const priceBasis = [
-    deepseekCostCny !== undefined && 'DeepSeek 人民币定价',
-    searchCostCny !== undefined && '含术语搜索 ' + yuan.format(searchCostCny),
-    usdToCny && `1 USD ≈ ${usdToCny} CNY`,
-  ].filter(Boolean).join(' · ')
+  const { input, output, cacheRead, cacheWrite, costCny, searchCostCny } = usage
   return <dl className="job-usage" aria-label="模型用量">
-    <div><dt>费用估算</dt><dd>{costCny > 0 && costCny < 0.0001 ? '< ¥0.0001' : yuan.format(costCny)}</dd><small>{priceBasis}</small></div>
+    <div><dt>费用估算</dt><dd>{costCny > 0 && costCny < 0.0001 ? '< ¥0.0001' : yuan.format(costCny)}</dd>{Boolean(searchCostCny) && <small>含术语搜索 {yuan.format(searchCostCny ?? 0)}</small>}</div>
     <div><dt>缓存命中率</dt><dd>{input ? percent.format(cacheRead / input) : '—'}</dd><small>读 {tokens.format(cacheRead)} · 写 {tokens.format(cacheWrite)}</small></div>
     <div><dt>输入 Token</dt><dd>{tokens.format(input)}</dd></div>
     <div><dt>输出 Token</dt><dd>{tokens.format(output)}</dd></div>
@@ -60,14 +55,6 @@ function Usage({ usage }: { usage: JobUsage }) {
 
 const PdfCompare = lazy(() => import('./pdf-compare.tsx'))
 const MarkdownSummary = lazy(() => import('./markdown-summary.tsx'))
-
-function Summary({ source }: { source: string }) {
-  const [open, setOpen] = useState(false)
-  return <details onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>主 Agent 总结</summary>
-    {open && <Suspense fallback={<p>正在加载总结…</p>}><MarkdownSummary source={source} /></Suspense>}
-  </details>
-}
 
 function PdfActions({ job }: { job: JobDetail }) {
   const endpoint = '/api/jobs/' + job.id + '/pdf/'
@@ -89,88 +76,117 @@ function PdfActions({ job }: { job: JobDetail }) {
   </div>
 }
 
-function Activity({ job, download, continueJob, continuing }: { job: JobDetail } &
-  Pick<JobPanelProps, 'download' | 'continueJob' | 'continuing'>) {
-  const listRef = useRef<HTMLOListElement>(null)
-  const count = job.activity.length
-  useEffect(() => {
-    const list = listRef.current
-    if (list) list.scrollTop = list.scrollHeight
-  }, [count])
+// Saved activity has no call IDs. Match tool results to starts with the same role, name and target.
+function visibleActivity(entries: ActivityEntry[]) {
+  const ended = new Map<string, number>()
+  return entries.slice().reverse().filter(entry => {
+    const key = JSON.stringify([entry.agent, entry.message, entry.target])
+    const count = ended.get(key) ?? 0
+    if (entry.kind === 'tool_done' || entry.kind === 'error') ended.set(key, count + 1)
+    if (entry.kind !== 'tool' || !count) return true
+    ended.set(key, count - 1)
+    return false
+  })
+}
 
-  return <>
-    <div className="detail-title"><h3>Agent 活动</h3><Status status={job.status} /></div>
-    <p className="detail-path">{job.cwd}</p>
-    {job.error && <p className="notice">{job.error}</p>}
-    {job.usage && <Usage usage={job.usage} />}
-    <PdfActions job={job} />
-    {job.artifacts.some(path => path !== job.finalPdf?.path) && <div className="artifacts">
-      {job.artifacts.filter(path => path !== job.finalPdf?.path).map(path => <Button key={path} className="secondary" variant="outline" onClick={() => download(job.id, path)}>
-        ↓ {path === glossaryPath ? '术语表' : path.replace(/^output\//, '')}
-      </Button>)}
-    </div>}
-    {count > 0 ? <ol className="detail-log" ref={listRef}>
-      {job.activity.map((entry, index) => <li className={entry.kind === 'error' ? 'error' : undefined} key={entry.at + ':' + index}>
-        <time dateTime={entry.at}>{new Date(entry.at).toLocaleTimeString('en-GB')}</time>
-        <b>{entry.agent}</b>
-        <span>
-          {entry.kind === 'tool_done' && '完成 · '}
-          {toolLabels[entry.message] ?? entry.message}
+const roleNames: Record<ActivityEntry['agent'], string> = {
+  '主 Agent': '协调', '术语子 Agent': '术语', '翻译子 Agent': '翻译', '系统': '系统',
+}
+
+function activityMessage(entry: ActivityEntry) {
+  if (entry.kind === 'start') return entry.message === '继续会话' ? '继续处理任务' : '开始处理任务'
+  if (entry.kind === 'delegate' && entry.agent === '翻译子 Agent') return entry.message.replace(/ · [^ ]+$/, '')
+  return toolLabels[entry.message] ?? entry.message
+}
+
+function Activity({ job }: { job: JobDetail }) {
+  return job.activity.length ? <ol className="detail-log">
+    {visibleActivity(job.activity).map((entry, index) => {
+      const active = job.status === 'running' && entry.kind === 'tool'
+      const marker = active ? '执行中' : entry.kind === 'tool_done' ? '完成' : entry.kind === 'error' ? '错误' : ''
+      return <li className={active ? 'active' : entry.kind} key={entry.at + ':' + index}>
+        <span className="event-icon" aria-label={marker || undefined}>{active ? '◌' : entry.kind === 'tool_done' ? '✓' : entry.kind === 'error' ? '!' : '·'}</span>
+        <div><span>{activityMessage(entry)}</span>
+          <small className="event-meta">{roleNames[entry.agent]}{active && ' · 执行中'}</small>
           {entry.target && <code className="tool-target">{entry.target}</code>}
-          {entry.detail && <small className="tool-error">{entry.detail}</small>}
-        </span>
-      </li>)}
-    </ol> : <p>等待 Agent 启动。</p>}
-    {job.summary && <Summary source={job.summary} />}
-    {job.canContinue && <details className="continue-job">
-      <summary>继续会话</summary>
-      <form onSubmit={event => {
-        event.preventDefault()
-        const form = event.currentTarget
-        const prompt = String(new FormData(form).get('prompt') ?? '').trim()
-        if (prompt) continueJob(job.id, prompt, () => form.reset())
-      }}>
-        <label htmlFor="continue-prompt">给主 Agent 的提示</label>
-        <textarea id="continue-prompt" name="prompt" rows={3} maxLength={6000} required
-          placeholder="例如，编译现有译稿并检查 PDF。" disabled={continuing || job.status === 'running'} />
-        <Button type="submit" disabled={continuing || job.status === 'running'}>发送提示并继续</Button>
-      </form>
-    </details>}
-  </>
+          {entry.detail && entry.kind !== 'delegate' && <small className="tool-error">{entry.detail}</small>}
+        </div>
+        <time dateTime={entry.at}>{new Date(entry.at).toLocaleTimeString('en-GB')}</time>
+      </li>
+    })}
+  </ol> : <p className="empty">等待任务启动…</p>
 }
 
 interface JobPanelProps {
   workspace: string | null | undefined
   jobs: Job[]
   selected: string | null
+  loading: boolean
   detail: JobDetail | undefined
-  select: (id: string | null) => void
+  select: (id: string) => void
   download: (id: string, path: string) => void
   continueJob: (id: string, prompt: string, onSuccess: () => void) => void
   continuing: boolean
 }
 
-export function JobPanel({ workspace, jobs, selected, detail, select, download, continueJob, continuing }: JobPanelProps) {
-  return <Card className="panel queue" role="region" aria-labelledby="tasks-title">
-    <div className="panel-head">
-      <h2 id="tasks-title">翻译任务</h2>
-      <Badge id="job-count" variant="secondary" className="count">{jobs.length}</Badge>
-    </div>
-    <div id="jobs" className="job-list">
-      {jobs.length ? jobs.map(job => <button
-        key={job.id}
-        type="button"
-        className={'job-row' + (selected === job.id ? ' selected' : '')}
-        aria-pressed={selected === job.id}
-        title={job.input}
-        onClick={() => select(selected === job.id ? null : job.id)}
-      >
-        <span className="job-title">{job.input}</span>
-        <Status status={job.status} />
-      </button>) : <p className="empty">
-        {workspace ? '此工作目录还没有翻译任务。' : '选择工作目录后，这里会显示任务进度和产物。'}
-      </p>}
-    </div>
-    <div id="job-detail" hidden={!detail}>{detail && <Activity key={detail.id} job={detail} download={download} continueJob={continueJob} continuing={continuing} />}</div>
-  </Card>
+type JobActions = Pick<JobPanelProps, 'continueJob' | 'continuing' | 'download'>
+
+function JobDetailView({ job, download, continueJob, continuing }: { job: JobDetail } & JobActions) {
+  const [prompt, setPrompt] = useState('')
+  const files = job.artifacts.filter(path => path !== job.finalPdf?.path)
+  return <article id="job-detail" aria-label="任务详情">
+    <div className="detail-title"><h3>{job.input}</h3><Status status={job.status} /></div>
+    {job.error && <p className="notice">{job.error}</p>}
+    {job.finalPdf && <PdfActions job={job} />}
+    {job.usage && <Usage usage={job.usage} />}
+    <Tabs.Root defaultValue="activity">
+      <Tabs.List className="tabs" aria-label="任务详情视图">
+        <Tabs.Tab value="activity">活动</Tabs.Tab>
+        <Tabs.Tab value="summary">总结</Tabs.Tab>
+        <Tabs.Tab value="files">文件</Tabs.Tab>
+      </Tabs.List>
+      <Tabs.Panel value="activity"><Activity job={job} /></Tabs.Panel>
+      <Tabs.Panel value="summary">
+        {job.summary ? <Suspense fallback={<p className="empty">正在加载总结…</p>}><MarkdownSummary source={job.summary} /></Suspense> : <p className="empty">暂无总结。</p>}
+      </Tabs.Panel>
+      <Tabs.Panel value="files">
+        <p className="path">{job.cwd}</p>
+        {!job.finalPdf && <PdfActions job={job} />}
+        {files.length > 0 && <ul className="artifacts">{files.map(path => <li key={path}>
+          <button title={path} onClick={() => download(job.id, path)}>
+            <span>{path === glossaryPath ? '术语表' : path.replace(/^output\//, '')}</span> <span aria-hidden="true">↓</span>
+          </button>
+        </li>)}</ul>}
+      </Tabs.Panel>
+    </Tabs.Root>
+    {job.canContinue && <form className="continue-job" onSubmit={event => {
+      event.preventDefault()
+      if (prompt.trim()) continueJob(job.id, prompt.trim(), () => setPrompt(''))
+    }}>
+      <label htmlFor="continue-prompt">追加指令</label>
+      <div className="prompt-line">
+        <textarea id="continue-prompt" name="prompt" rows={2} maxLength={6000} required value={prompt}
+          onChange={event => setPrompt(event.target.value)} placeholder="希望下一步做什么？" disabled={continuing || job.status === 'running'} />
+        <Button type="submit" disabled={!prompt.trim() || continuing || job.status === 'running'}>发送 <span aria-hidden="true">↑</span></Button>
+      </div>
+    </form>}
+  </article>
+}
+
+const createdDate = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+
+export function JobPanel({ workspace, jobs, selected, detail, select, loading, ...actions }: JobPanelProps) {
+  return <section className="queue" aria-labelledby="tasks-title">
+    <div className="section-head"><h2 id="tasks-title">翻译任务</h2><span id="job-count">{jobs.length}</span></div>
+    {jobs.length || selected ? <div className="task-browser">
+      <nav id="jobs" aria-label="翻译任务列表">
+        {jobs.map(job => <button key={job.id} type="button" className="job-row" aria-current={selected === job.id ? 'true' : undefined}
+          title={job.input} onClick={() => select(job.id)}>
+          <span className="job-title">{job.input}</span>
+          <span className="row-meta"><time dateTime={job.createdAt}>{createdDate.format(new Date(job.createdAt))}</time><Status status={job.status} /></span>
+        </button>)}
+      </nav>
+      {detail ? <JobDetailView key={detail.id} job={detail} {...actions} /> : <p className="empty">正在加载任务…</p>}
+    </div> : <p className="empty">{loading ? '正在加载任务…' : workspace ? '此目录暂无任务。' : '选择工作目录以查看任务。'}</p>}
+  </section>
 }
