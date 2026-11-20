@@ -15,7 +15,7 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "dev": "node --env-file-if-exists=.env --watch --import tsx bin/paper-translate.ts --dev --no-open",
+    "dev": "node --env-file-if-exists=.env --watch bin/dev.ts --no-open",
     "build": "pnpm run prepare",
     "start": "node --env-file-if-exists=.env dist/paper-translate.js",
     "check": "tsc --noEmit",
@@ -25,7 +25,6 @@
   "license": "UNLICENSED",
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.5.2",
-    "@fastify/middie": "^9.3.6",
     "@fastify/static": "^10.1.11",
     "cheerio": "^1.2.0",
     "fastify": "^5.12.8",
@@ -36,6 +35,7 @@
   },
   "devDependencies": {
     "@base-ui/react": "^1.9.0",
+    "@fastify/middie": "^9.3.6",
     "@tailwindcss/vite": "^4.3.5",
     "@tanstack/react-query": "^5.108.0",
     "@types/node": "^22.20.5",

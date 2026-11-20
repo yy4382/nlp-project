@@ -27,7 +27,7 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-打开终端打印的地址查看工作台。Fastify 后端由 Node 监听文件变化，React 前端由 Vite 提供热更新。测试真实翻译时，在仓库根目录的 `.env` 中设置 `DEEPSEEK_API_KEY`。
+打开终端打印的地址查看工作台。Fastify 后端由 Node 监听文件变化，开发入口在同一个端口接入 Vite，提供 React 热更新。测试真实翻译时，在仓库根目录的 `.env` 中设置 `DEEPSEEK_API_KEY`。
 
 运行检查与预览发布构建：
 
@@ -38,7 +38,7 @@ pnpm build
 pnpm start --no-open --port 0
 ```
 
-`--port 0` 会分配一个空闲端口。打开最后一条命令打印的地址即可预览发布构建。
+`--port 0` 会分配一个空闲端口。打开最后一条命令打印的地址即可预览发布构建。发布入口用 Fastify 提供构建好的静态文件。
 
 ## 模型和本地工具
 

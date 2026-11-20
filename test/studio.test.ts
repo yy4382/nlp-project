@@ -221,7 +221,7 @@ test('Studio routes translation through a separate real Pi SDK session', async t
     })
   }
   const studio = await launchStudio({
-    serveFrontend: false,
+    frontend: false,
     async run(job, paper, workspace) {
       await writeFile(join(job.cwd, file), 'An academic translation test.')
       await symlink(root, join(job.cwd, 'output/tex/link'))

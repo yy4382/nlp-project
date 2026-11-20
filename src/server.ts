@@ -2,7 +2,7 @@ import { readFile, readdir, stat } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import Fastify from 'fastify'
+import Fastify, { type FastifyInstance } from 'fastify'
 import fastifyStatic from '@fastify/static'
 import { z } from 'zod'
 import { runJob } from './agent.ts'
@@ -31,28 +31,30 @@ async function activity(cwd: string) {
   return contents.split('\n').slice(0, -1).slice(-250).map(line => activitySchema.parse(JSON.parse(line)))
 }
 
+export type FrontendSetup = (app: FastifyInstance) => Promise<void>
+
 interface StudioOptions {
   port?: number
   workspace?: string
   run?: (job: Job, paper: ReturnType<typeof paperInput>, workspace: string) => Promise<unknown>
-  dev?: boolean
-  serveFrontend?: boolean
+  frontend?: false | FrontendSetup
 }
 
 export async function launchStudio({
-  port = 0, workspace, run = runJob, dev = false, serveFrontend = true,
+  port = 0, workspace, run = runJob, frontend,
 }: StudioOptions = {}) {
   const launchDirectory = process.cwd()
   const active = new Set<string>()
   let selected = workspace === undefined ? null : await selectWorkspace(workspace, launchDirectory)
 
   const app = Fastify({ bodyLimit: 8192 })
+  const devFrontend = typeof frontend === 'function' ? frontend : undefined
   app.addHook('onRequest', async (_request, reply) => {
     reply.headers({
       'Cache-Control': 'no-store',
       'Referrer-Policy': 'no-referrer',
       'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': dev
+      'Content-Security-Policy': devFrontend
         ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:*; frame-ancestors 'none'"
         : "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     })
@@ -164,19 +166,9 @@ export async function launchStudio({
     })
   }, { prefix: '/api' })
 
-  if (serveFrontend && dev) {
-    const [{ createServer }, { default: middie }] = await Promise.all([import('vite'), import('@fastify/middie')])
-    await app.register(middie)
-    const vite = await createServer({
-      configLoader: 'native',
-      server: { middlewareMode: true, ws: { server: app.server } },
-    })
-    app.use((request, response, next) => {
-      if (request.url?.startsWith('/api/')) return next()
-      vite.middlewares(request, response, next)
-    })
-    app.addHook('onClose', async () => { await vite.close() })
-  } else if (serveFrontend) {
+  if (devFrontend) {
+    await devFrontend(app)
+  } else if (frontend !== false) {
     await app.register(fastifyStatic, { root: fileURLToPath(new URL('../dist/web/', import.meta.url)) })
   }
 

@@ -7,5 +7,4 @@ export default defineConfig({
   target: 'node22.19',
   outDir: 'dist',
   fixedExtension: false,
-  deps: { neverBundle: ['vite'] },
 })
