@@ -167,7 +167,10 @@ export async function launchStudio({
   if (serveFrontend && dev) {
     const [{ createServer }, { default: middie }] = await Promise.all([import('vite'), import('@fastify/middie')])
     await app.register(middie)
-    const vite = await createServer({ server: { middlewareMode: true, ws: { server: app.server } } })
+    const vite = await createServer({
+      configLoader: 'native',
+      server: { middlewareMode: true, ws: { server: app.server } },
+    })
     app.use((request, response, next) => {
       if (request.url?.startsWith('/api/')) return next()
       vite.middlewares(request, response, next)
