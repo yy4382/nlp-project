@@ -89,7 +89,8 @@ function PdfActions({ job }: { job: JobDetail }) {
   </div>
 }
 
-function Activity({ job, download }: { job: JobDetail; download: (id: string, path: string) => void }) {
+function Activity({ job, download, continueJob, continuing }: { job: JobDetail } &
+  Pick<JobPanelProps, 'download' | 'continueJob' | 'continuing'>) {
   const listRef = useRef<HTMLOListElement>(null)
   const count = job.activity.length
   useEffect(() => {
@@ -115,11 +116,26 @@ function Activity({ job, download }: { job: JobDetail; download: (id: string, pa
         <span>
           {entry.kind === 'tool_done' && '完成 · '}
           {toolLabels[entry.message] ?? entry.message}
+          {entry.target && <code className="tool-target">{entry.target}</code>}
           {entry.detail && <small className="tool-error">{entry.detail}</small>}
         </span>
       </li>)}
     </ol> : <p>等待 Agent 启动。</p>}
     {job.summary && <Summary source={job.summary} />}
+    {job.canContinue && <details className="continue-job">
+      <summary>继续会话</summary>
+      <form onSubmit={event => {
+        event.preventDefault()
+        const form = event.currentTarget
+        const prompt = String(new FormData(form).get('prompt') ?? '').trim()
+        if (prompt) continueJob(job.id, prompt, () => form.reset())
+      }}>
+        <label htmlFor="continue-prompt">给主 Agent 的提示</label>
+        <textarea id="continue-prompt" name="prompt" rows={3} maxLength={6000} required
+          placeholder="例如，编译现有译稿并检查 PDF。" disabled={continuing || job.status === 'running'} />
+        <Button type="submit" disabled={continuing || job.status === 'running'}>发送提示并继续</Button>
+      </form>
+    </details>}
   </>
 }
 
@@ -130,9 +146,11 @@ interface JobPanelProps {
   detail: JobDetail | undefined
   select: (id: string | null) => void
   download: (id: string, path: string) => void
+  continueJob: (id: string, prompt: string, onSuccess: () => void) => void
+  continuing: boolean
 }
 
-export function JobPanel({ workspace, jobs, selected, detail, select, download }: JobPanelProps) {
+export function JobPanel({ workspace, jobs, selected, detail, select, download, continueJob, continuing }: JobPanelProps) {
   return <Card className="panel queue" role="region" aria-labelledby="tasks-title">
     <div className="panel-head">
       <h2 id="tasks-title">翻译任务</h2>
@@ -153,6 +171,6 @@ export function JobPanel({ workspace, jobs, selected, detail, select, download }
         {workspace ? '此工作目录还没有翻译任务。' : '选择工作目录后，这里会显示任务进度和产物。'}
       </p>}
     </div>
-    <div id="job-detail" hidden={!detail}>{detail && <Activity key={detail.id} job={detail} download={download} />}</div>
+    <div id="job-detail" hidden={!detail}>{detail && <Activity key={detail.id} job={detail} download={download} continueJob={continueJob} continuing={continuing} />}</div>
   </Card>
 }

@@ -1,5 +1,6 @@
 import { useRef, useState, type SubmitEventHandler } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { JobDetail } from '../src/contracts.ts'
 import { api } from './api.ts'
 import { JobPanel } from './components/jobs.tsx'
 import { Badge } from './components/ui/badge.tsx'
@@ -47,13 +48,25 @@ export function App() {
       void client.invalidateQueries({ queryKey: ['jobs', workspace] })
     },
   })
+  const continuation = useMutation({
+    mutationFn: api.continueJob,
+    onSuccess(job) {
+      const queryKey = ['job', workspace, job.id]
+      client.setQueryData<JobDetail>(queryKey, current => current && {
+        ...current, ...job, error: undefined, finishedAt: undefined,
+      })
+      void client.invalidateQueries({ queryKey })
+      void client.invalidateQueries({ queryKey: ['jobs', workspace] })
+    },
+  })
   const download = useMutation({ mutationFn: ({ id, path }: { id: string; path: string }) => api.download(id, path) })
-  const error = save.error ?? create.error ?? download.error ?? workspaceQuery.error ??
+  const error = save.error ?? create.error ?? continuation.error ?? download.error ?? workspaceQuery.error ??
     (workspace && jobs.error) ?? (workspace && selected && detail.error)
-  const changingWorkspace = save.isPending || create.isPending || workspaceQuery.isPending
+  const changingWorkspace = save.isPending || create.isPending || continuation.isPending || workspaceQuery.isPending
 
   function saveWorkspace(path: string | null) {
     create.reset()
+    continuation.reset()
     download.reset()
     save.mutate(path)
   }
@@ -112,6 +125,8 @@ export function App() {
           </Card>
           <JobPanel workspace={workspace} jobs={workspace ? jobs.data ?? [] : []} selected={selected}
             detail={workspace && selected ? detail.data : undefined} select={select}
+            continueJob={(id, prompt, onSuccess) => continuation.mutate({ id, prompt }, { onSuccess })}
+            continuing={continuation.isPending}
             download={(id, path) => download.mutate({ id, path })} />
         </div>
         <aside className="side-stack">

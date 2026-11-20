@@ -81,6 +81,19 @@ export async function listFiles(root: string, folder: string) {
   return files.sort()
 }
 
+export async function findCoordinatorSession(cwd: string) {
+  const folder = join('sessions', 'coordinator')
+  try {
+    const directory = await insideExisting(cwd, folder)
+    const files = await readdir(directory, { withFileTypes: true })
+    const name = files.filter(file => file.isFile() && file.name.endsWith('.jsonl'))
+      .map(file => file.name).sort().at(-1)
+    if (name) return await insideExisting(cwd, join(folder, name))
+  } catch (error) {
+    if (!hasErrorCode(error, 'ENOENT')) throw error
+  }
+}
+
 export async function makeJob(workspace: string, input: string) {
   const id = randomUUID()
   const jobs = await insideExisting(workspace, 'paper-jobs')

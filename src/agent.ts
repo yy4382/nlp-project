@@ -59,7 +59,9 @@ function writable(file: string) {
 }
 
 type PaperModels = Awaited<ReturnType<typeof loadPaperModels>>
-type Log = (agent: ActivityEntry['agent'], kind: ActivityEntry['kind'], message: string, detail?: string) => void
+type Log = (agent: ActivityEntry['agent'], kind: ActivityEntry['kind'], message: string, detail?: string, target?: string) => void
+const fileToolArgs = z.object({ path: z.string() })
+const fileToolNames = new Set(['read', 'write', 'edit'])
 const toolResultSchema = z.object({ content: z.array(z.object({ text: z.string().optional() })) })
 
 interface SessionOptions {
@@ -67,6 +69,7 @@ interface SessionOptions {
   role: '主 Agent' | '术语子 Agent' | '翻译子 Agent'
   folder: 'coordinator' | 'terminology' | 'translator'
   systemPrompt: string
+  sessionFile?: string
   message: string
   tools: NonNullable<CreateAgentSessionOptions['customTools']>
   model: PaperModels['lead']
@@ -75,7 +78,7 @@ interface SessionOptions {
   signal?: AbortSignal
 }
 
-async function runSession({ cwd, role, folder, systemPrompt, message, tools, model, models, log, signal }: SessionOptions) {
+async function runSession({ cwd, role, folder, systemPrompt, sessionFile, message, tools, model, models, log, signal }: SessionOptions) {
   signal?.throwIfAborted()
   const settings = SettingsManager.inMemory()
   const resources = new DefaultResourceLoader({
@@ -89,17 +92,25 @@ async function runSession({ cwd, role, folder, systemPrompt, message, tools, mod
   await mkdir(sessionDir, { recursive: true })
   const { session } = await createAgentSession({
     cwd, agentDir: models.agentDir, modelRuntime: models.runtime, settingsManager: settings,
-    resourceLoader: resources, sessionManager: SessionManager.create(cwd, sessionDir),
+    resourceLoader: resources,
+    sessionManager: sessionFile ? SessionManager.open(sessionFile, sessionDir, cwd) : SessionManager.create(cwd, sessionDir),
     model, thinkingLevel: 'off', customTools: tools, tools: tools.map(tool => tool.name),
   })
   session.setSessionName(role)
   const abort = () => { void session.abort() }
+  const targets = new Map<string, string>()
   const unsubscribe = session.subscribe(event => {
-    if (event.type === 'tool_execution_start') log(role, 'tool', event.toolName)
+    if (event.type === 'tool_execution_start') {
+      const args = fileToolNames.has(event.toolName) ? fileToolArgs.safeParse(event.args) : undefined
+      const target = args?.success ? args.data.path : undefined
+      if (target) targets.set(event.toolCallId, target)
+      log(role, 'tool', event.toolName, undefined, target)
+    }
     if (event.type === 'tool_execution_end') {
       const result = event.isError ? toolResultSchema.safeParse(event.result) : null
       const detail = result?.success ? result.data.content.flatMap(part => part.text ?? []).join(' ').slice(0, 800) : undefined
-      log(role, event.isError ? 'error' : 'tool_done', event.toolName, detail)
+      log(role, event.isError ? 'error' : 'tool_done', event.toolName, detail, targets.get(event.toolCallId))
+      targets.delete(event.toolCallId)
     }
   })
   signal?.addEventListener('abort', abort, { once: true })
@@ -185,19 +196,27 @@ function coordinatorTools(
   ]
 }
 
-export async function runJob(job: Job, paper: Paper, workspace: string, signal = AbortSignal.timeout(25 * 60_000)) {
+export interface JobContinuation {
+  prompt: string
+  sessionFile: string
+}
+
+export async function runJob(
+  job: Job, paper: Paper, workspace: string, continuation?: JobContinuation,
+  signal = AbortSignal.timeout(25 * 60_000),
+) {
   const { cwd } = job
   const onWrite = (path: string) => {
     if (path.startsWith('output/tex/')) delete job.finalPdf
   }
   let logWrites = Promise.resolve()
   let acquisitionError: string | undefined
-  const log: Log = (agent, kind, message, detail) => {
+  const log: Log = (agent, kind, message, detail, target) => {
     if (agent === '主 Agent' && (message === 'fetch_arxiv_source' || message === 'extract_paper_pdf')) {
       if (kind === 'error' && detail) acquisitionError = detail
       if (kind === 'tool_done') acquisitionError = undefined
     }
-    const line = JSON.stringify({ at: new Date().toISOString(), agent, kind, message, detail })
+    const line = JSON.stringify({ at: new Date().toISOString(), agent, kind, message, detail, target })
     logWrites = logWrites.then(() => appendFile(join(cwd, 'activity.jsonl'), line + '\n', { mode: 0o600 }))
     logWrites.catch(() => {})
   }
@@ -207,13 +226,18 @@ export async function runJob(job: Job, paper: Paper, workspace: string, signal =
     const modelName = (model: PaperModels['lead']) => model.provider + '/' + model.id
     const names = { coordinator: modelName(models.lead), translator: modelName(models.translator) }
     job.models = names
-    log('主 Agent', 'start', names.coordinator)
+    log('主 Agent', 'start', continuation ? '继续会话' : names.coordinator)
 
     let glossary: Promise<string | undefined> | undefined
     async function prepareGlossary(input: string, glossarySignal: AbortSignal) {
       const role = '术语子 Agent'
       log(role, 'delegate', glossaryPath, names.coordinator)
       try {
+        const existing = await insideExisting(cwd, glossaryPath).then(file => readFile(file, 'utf8')).catch(error => {
+          if (!hasErrorCode(error, 'ENOENT')) throw error
+          return ''
+        })
+        if (existing.trim()) return existing.trim()
         const auth = await models.runtime.getAuth('deepseek', { signal: glossarySignal })
         const key = auth?.auth.apiKey
         const tools = piFileTools(cwd, onWrite, { kind: 'terminology', input })
@@ -278,10 +302,11 @@ export async function runJob(job: Job, paper: Paper, workspace: string, signal =
 
     job.summary = await runSession({
       cwd, role: '主 Agent', folder: 'coordinator', systemPrompt: coordinatorPrompt, model: models.lead, models, log, signal,
-      message: JSON.stringify({ paper, language: '简体中文', templateHint: job.template || null }),
+      sessionFile: continuation?.sessionFile,
+      message: continuation?.prompt ?? JSON.stringify({ paper, language: '简体中文', templateHint: job.template || null }),
       tools: coordinatorTools(job, paper, translate, onWrite, await resolveTexCompiler()),
     })
-    if (!delegated) throw new Error(acquisitionError ?? '主 Agent 未完成实际的翻译子任务。')
+    if (!continuation && !delegated) throw new Error(acquisitionError ?? '主 Agent 未完成实际的翻译子任务。')
     job.status = job.finalPdf ? 'completed' : 'review'
     log('主 Agent', job.status, job.status === 'completed' ? '已生成 PDF' : '已保存译稿，待检查编译和排版')
   } catch (error) {
@@ -289,7 +314,7 @@ export async function runJob(job: Job, paper: Paper, workspace: string, signal =
     job.error = errorMessage(error).slice(0, 2000)
     log('系统', 'error', job.error)
   } finally {
-    job.delegated = delegated
+    job.delegated = (job.delegated ?? 0) + delegated
     job.artifacts = (await listFiles(cwd, 'output')).filter(file => writable(file) || file === glossaryPath || file === job.finalPdf?.path)
       .sort((a, b) => Number(b.endsWith('.pdf')) - Number(a.endsWith('.pdf')) || a.localeCompare(b))
     job.finishedAt = new Date().toISOString()

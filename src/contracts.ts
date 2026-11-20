@@ -8,6 +8,7 @@ export const workspaceSchema = z.object({
 export type WorkspaceState = z.infer<typeof workspaceSchema>
 export const selectWorkspaceSchema = z.object({ path: z.string().nullable() })
 export const createJobSchema = z.object({ source: z.string(), template: z.string().optional() })
+export const continueJobSchema = z.object({ prompt: z.string().trim().min(1).max(6000) })
 export type CreateJobInput = z.infer<typeof createJobSchema>
 
 export const activitySchema = z.object({
@@ -16,6 +17,7 @@ export const activitySchema = z.object({
   kind: z.enum(['start', 'tool', 'tool_done', 'delegate', 'done', 'completed', 'review', 'error']),
   message: z.string(),
   detail: z.string().optional(),
+  target: z.string().optional(),
 })
 export type ActivityEntry = z.infer<typeof activitySchema>
 
@@ -54,6 +56,7 @@ export type JobUsage = z.infer<typeof jobUsageSchema>
 
 export const jobDetailSchema = jobSchema.extend({
   activity: z.array(activitySchema),
+  canContinue: z.boolean(),
   usage: jobUsageSchema.optional(),
 })
 export type JobDetail = z.infer<typeof jobDetailSchema>

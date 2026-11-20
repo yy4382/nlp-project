@@ -41,6 +41,9 @@ export const api = {
   async createJob(input: CreateJobInput) {
     return jobSchema.parse(await (await request('/jobs', { body: input })).json())
   },
+  async continueJob({ id, prompt }: { id: string; prompt: string }) {
+    return jobSchema.parse(await (await request('/jobs/' + id + '/continue', { body: { prompt } })).json())
+  },
   async download(id: string, path: string) {
     const response = await request('/jobs/' + id + '/artifact?' + new URLSearchParams({ path }))
     const url = URL.createObjectURL(await response.blob())

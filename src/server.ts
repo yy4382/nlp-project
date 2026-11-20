@@ -5,13 +5,13 @@ import { fileURLToPath } from 'node:url'
 import Fastify, { type FastifyInstance } from 'fastify'
 import fastifyStatic from '@fastify/static'
 import { z } from 'zod'
-import { runJob } from './agent.ts'
+import { runJob, type JobContinuation } from './agent.ts'
 import { resolveTexCompiler } from './tex-compiler.ts'
-import { activitySchema, createJobSchema, finalPdfPath, jobSchema, selectWorkspaceSchema, type Job } from './contracts.ts'
+import { activitySchema, continueJobSchema, createJobSchema, finalPdfPath, jobSchema, selectWorkspaceSchema, type Job } from './contracts.ts'
 import { errorMessage, hasErrorCode } from './errors.ts'
 import { httpUrl, paperInput, saveOriginalPdf } from './source.ts'
 import { readJobUsage } from './usage.ts'
-import { insideExisting, makeJob, readJson, saveJson, selectWorkspace } from './workspace.ts'
+import { findCoordinatorSession, insideExisting, makeJob, readJson, saveJson, selectWorkspace } from './workspace.ts'
 
 const jobParams = z.object({ id: z.uuid() })
 const artifactQuery = z.object({ path: z.string() })
@@ -36,7 +36,7 @@ export type FrontendSetup = (app: FastifyInstance) => Promise<void>
 interface StudioOptions {
   port?: number
   workspace?: string
-  run?: (job: Job, paper: ReturnType<typeof paperInput>, workspace: string) => Promise<unknown>
+  run?: (job: Job, paper: ReturnType<typeof paperInput>, workspace: string, continuation?: JobContinuation) => Promise<unknown>
   frontend?: false | FrontendSetup
 }
 
@@ -73,13 +73,28 @@ export async function launchStudio({
     if (!selected) throw Object.assign(new Error('请先选择工作目录。'), { statusCode: 409 })
     return selected
   }
-  async function findJob(id: string) {
-    const directory = await insideExisting(activeWorkspace(), join('paper-jobs', id)).catch(error => {
+  async function findJob(id: string, workspace = activeWorkspace()) {
+    const directory = await insideExisting(workspace, join('paper-jobs', id)).catch(error => {
       if (!hasErrorCode(error, 'ENOENT')) throw error
       return null
     })
     const data = directory && await readJson(join(directory, 'job.json'), null)
     return directory && data ? { directory, job: jobSchema.parse(data) } : null
+  }
+
+  async function startJob(job: Job, paper: ReturnType<typeof paperInput>, root: string, continuation?: JobContinuation) {
+    active.add(job.id)
+    try {
+      if (continuation) await saveJson(join(job.cwd, 'job.json'), job)
+    } catch (error) {
+      active.delete(job.id)
+      throw error
+    }
+    void Promise.resolve().then(() => run(job, paper, root, continuation)).catch(async error => {
+      job.status = 'failed'
+      job.error = errorMessage(error)
+      await saveJson(join(job.cwd, 'job.json'), job)
+    }).finally(() => active.delete(job.id)).catch(error => console.error(errorMessage(error)))
   }
 
   const localOrigins: string[] = []
@@ -120,19 +135,40 @@ export async function launchStudio({
         job.template = templateUrl
         await saveJson(join(job.cwd, 'job.json'), job)
       }
-      active.add(job.id)
-      void Promise.resolve().then(() => run(job, paper, root)).catch(async error => {
-        job.status = 'failed'
-        job.error = errorMessage(error)
-        await saveJson(join(job.cwd, 'job.json'), job)
-      }).finally(() => active.delete(job.id)).catch(error => console.error(errorMessage(error)))
+      await startJob(job, paper, root)
       return reply.code(202).send(job)
+    })
+    api.post('/jobs/:id/continue', { bodyLimit: 40_000 }, async (request, reply) => {
+      const { id } = jobParams.parse(request.params)
+      const { prompt } = continueJobSchema.parse(request.body)
+      const root = activeWorkspace()
+      if (active.has(id)) return reply.code(409).send({ error: '任务正在运行。' })
+      active.add(id)
+      let started = false
+      try {
+        const found = await findJob(id, root)
+        if (!found) return reply.code(404).send({ error: '未找到任务。' })
+        const sessionFile = await findCoordinatorSession(found.directory)
+        if (!sessionFile) return reply.code(409).send({ error: '该任务没有可继续的主 Agent 会话。' })
+        const job: Job = {
+          ...found.job, cwd: found.directory, status: 'running',
+          error: undefined, finishedAt: undefined, finalPdf: finalPdfForJob(found.job),
+        }
+        await startJob(job, paperInput(job.input), root, { prompt, sessionFile })
+        started = true
+        return reply.code(202).send(job)
+      } finally {
+        if (!started) active.delete(id)
+      }
     })
     api.get('/jobs/:id', async (request, reply) => {
       const found = await findJob(jobParams.parse(request.params).id)
       if (!found) return reply.code(404).send({ error: '未找到任务。' })
-      const [events, usage] = await Promise.all([activity(found.directory), readJobUsage(found.directory, found.job.glossarySearchRequests)])
-      return { ...present(found.job), activity: events, usage }
+      const [events, usage, sessionFile] = await Promise.all([
+        activity(found.directory), readJobUsage(found.directory, found.job.glossarySearchRequests),
+        findCoordinatorSession(found.directory),
+      ])
+      return { ...present(found.job), activity: events, usage, canContinue: Boolean(sessionFile) }
     })
     api.get('/jobs/:id/pdf/:edition', async (request, reply) => {
       const { id, edition } = pdfParams.parse(request.params)

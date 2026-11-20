@@ -777,3 +777,31 @@ footer {
   .pdf-comparison.comparing { grid-template-columns: minmax(0, 1fr); }
   .pdf-pane { overflow: visible; }
 }
+
+.tool-target {
+  display: block;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+.continue-job form {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.continue-job textarea {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+
+.continue-job button {
+  justify-self: end;
+}

@@ -207,6 +207,12 @@ test('Studio researches terminology once and delivers the glossary to independen
     const names = state.tools?.map(tool => tool.function.name) ?? []
     const turns = state.messages.filter(item => item.role === 'tool').length
     mockCalls.push({ model: state.model, turns, names, messages: state.messages })
+    if (names.includes('translate_with_subagent') && state.messages.some(message =>
+      message.role === 'user' && JSON.stringify(message.content).includes('请继续检查现有译稿。'))) {
+      await delay(200)
+      sendTurn(response, state.model, { text: '已继续检查现有译稿。' })
+      return
+    }
     const translationOutput = JSON.stringify(state.messages.find(item => item.role === 'user')).includes(translatedSecond)
       ? translatedSecond : translated
     const action = names.includes('translate_with_subagent') ? [
@@ -270,10 +276,12 @@ test('Studio researches terminology once and delivers the glossary to independen
   }
   const studio = await launchStudio({
     frontend: false,
-    async run(job, paper, workspace) {
-      await writeFile(join(job.cwd, file), 'An academic translation test.')
-      await symlink(root, join(job.cwd, 'output/tex/link'))
-      await runJob(job, paper, workspace)
+    async run(job, paper, workspace, continuation) {
+      if (!continuation) {
+        await writeFile(join(job.cwd, file), 'An academic translation test.')
+        await symlink(root, join(job.cwd, 'output/tex/link'))
+      }
+      await runJob(job, paper, workspace, continuation)
     },
   })
   t.after(() => { studio.server.closeAllConnections(); return studio.close() })
@@ -307,17 +315,20 @@ test('Studio researches terminology once and delivers the glossary to independen
   assert.equal((await (await request('/api/workspace')).json()).workspace, null)
   assert.equal((await (await request('/api/workspace', { path: '' })).json()).workspace, root)
   assert.deepEqual(await readdir(root), ['paper-jobs'])
+  async function waitForJob(endpoint: string) {
+    for (let count = 0; count < 120; count++) {
+      const detail = jobDetailSchema.parse(await (await request(endpoint)).json())
+      if (detail.status !== 'running') return detail
+      await delay(100)
+    }
+    throw new Error('The translation job did not finish.')
+  }
   async function translatePaper() {
     const response = await request('/api/jobs', { source: baseUrl + '/original.pdf' })
     assert.equal(response.status, 202)
     const job = jobSchema.parse(await response.json())
     const endpoint = '/api/jobs/' + job.id
-    for (let count = 0; count < 120; count++) {
-      const detail = jobDetailSchema.parse(await (await request(endpoint)).json())
-      if (detail.status !== 'running') return { job, endpoint, detail }
-      await delay(100)
-    }
-    throw new Error('The translation job did not finish.')
+    return { job, endpoint, detail: await waitForJob(endpoint) }
   }
   const { job, endpoint, detail } = await translatePaper()
   assert.equal(detail.status, 'review', JSON.stringify(detail))
@@ -374,6 +385,28 @@ test('Studio researches terminology once and delivers the glossary to independen
   const finalDownload = await request(endpoint + '/pdf/translated?download=1')
   assert.match(finalDownload.headers.get('content-disposition') ?? '', /^attachment/)
   assert.equal(await finalDownload.text(), translatedPdf)
+
+  assert.equal(completed.canContinue, true)
+  for (const [message, target] of [['read', file], ['write', translated], ['edit', translated]]) {
+    assert.ok(detail.activity.some(entry => entry.kind === 'tool_done' && entry.message === message && entry.target === target))
+  }
+  assert.equal((await request(endpoint + '/continue', { prompt: '  ' })).status, 400)
+  const followUp = { prompt: '请继续检查现有译稿。' }
+  const resumed = await request(endpoint + '/continue', followUp)
+  assert.equal(resumed.status, 202)
+  assert.equal(jobSchema.parse(await resumed.json()).status, 'running')
+  assert.equal((await request(endpoint + '/continue', followUp)).status, 409)
+  const after = await waitForJob(endpoint)
+  assert.equal(after.summary, '已继续检查现有译稿。')
+  assert.equal(after.delegated, detail.delegated)
+  assert.deepEqual(after.finalPdf, finalPdf)
+  assert.equal((await readdir(join(job.cwd, 'sessions/coordinator'))).length, 1)
+  const resumedMessages = mockCalls.at(-1)?.messages
+  assert.match(JSON.stringify(resumedMessages), /译稿已保存。/)
+  assert.match(JSON.stringify(resumedMessages), /请继续检查现有译稿。/)
+  assert.deepEqual(modelRequest.shape.messages.parse(resumedMessages).find(message => message.role === 'system'),
+    modelRequest.shape.messages.parse(mockCalls[0].messages).find(message => message.role === 'system'))
+
 
   assert.equal((await (await request('/api/workspace', { path: null })).json()).workspace, null)
   assert.equal((await request('/api/jobs')).status, 409)
