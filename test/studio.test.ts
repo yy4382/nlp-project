@@ -397,6 +397,7 @@ test('Studio researches terminology once and delivers the glossary to independen
   assert.equal(jobSchema.parse(await resumed.json()).status, 'running')
   assert.equal((await request(endpoint + '/continue', followUp)).status, 409)
   const after = await waitForJob(endpoint)
+  assert.equal(after.status, 'completed', after.error ?? after.status)
   assert.equal(after.summary, '已继续检查现有译稿。')
   assert.equal(after.delegated, detail.delegated)
   assert.deepEqual(after.finalPdf, finalPdf)

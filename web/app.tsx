@@ -1,5 +1,9 @@
 import { useRef, useState, type SubmitEventHandler } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import ArrowRightRegular from '@mingcute/react/core-regular/arrow-right'
+import DownRegular from '@mingcute/react/core-regular/down'
+import FileRegular from '@mingcute/react/core-regular/file'
+import FolderRegular from '@mingcute/react/core-regular/folder'
 import type { JobDetail } from '../src/contracts.ts'
 import { api } from './api.ts'
 import { JobPanel } from './components/jobs.tsx'
@@ -88,12 +92,12 @@ export function App() {
   return <>
     <header className="bar">
       <div className="bar-inner">
-        <a className="brand" href="/" aria-label="Paper Studio 首页"><span className="brand-mark" aria-hidden="true" />Paper Studio</a>
+        <a className="brand" href="/" aria-label="Paper Studio 首页"><FileRegular size={22} aria-hidden="true" />Paper Studio</a>
         <Popover.Root open={pickerOpen} onOpenChange={setPickerOpen}>
           <Popover.Trigger className="workspace-trigger" title={workspace ?? '选择工作目录'}>
-            <span className="folder-icon" aria-hidden="true" />
+            <FolderRegular size={16} aria-hidden="true" />
             <span>{workspace ? workspace.split(/[\\/]/).filter(Boolean).at(-1) ?? workspace : '选择工作目录'}</span>
-            <span aria-hidden="true">⌄</span>
+            <DownRegular size={14} aria-hidden="true" />
           </Popover.Trigger>
           <Popover.Portal>
             <Popover.Positioner align="end" sideOffset={8} className="picker-position">
@@ -125,7 +129,7 @@ export function App() {
           <div className="source-line">
             <Input id="source" name="source" placeholder="例如 1706.03762" spellCheck={false} required />
             {workspace || workspaceQuery.isPending
-              ? <Button id="create-job" type="submit" disabled={changingWorkspace}>开始翻译 <span aria-hidden="true">→</span></Button>
+              ? <Button id="create-job" type="submit" disabled={changingWorkspace}>开始翻译 <ArrowRightRegular aria-hidden="true" /></Button>
               : <Button type="button" onClick={() => setPickerOpen(true)}>选择工作目录</Button>}
           </div>
           <div className="options">

@@ -1,6 +1,6 @@
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Fastify, { type FastifyInstance } from 'fastify'
 import fastifyStatic from '@fastify/static'
@@ -65,9 +65,12 @@ export async function launchStudio({
     reply.code(status).send({ error: errorMessage(error) })
   })
 
-  function present(job: Job): Job {
-    const status = job.status === 'running' && !active.has(job.id) ? 'interrupted' : job.status
-    return { ...job, status, finalPdf: finalPdfForJob(job) }
+  async function present(job: Job, directory: string): Promise<Job> {
+    if (job.status === 'running' && !active.has(job.id)) {
+      job = jobSchema.parse(await readJson(join(directory, 'job.json')))
+      if (job.status === 'running' && !active.has(job.id)) job = { ...job, status: 'interrupted' }
+    }
+    return { ...job, finalPdf: finalPdfForJob(job) }
   }
   function activeWorkspace() {
     if (!selected) throw Object.assign(new Error('请先选择工作目录。'), { statusCode: 409 })
@@ -121,8 +124,12 @@ export async function launchStudio({
       const directory = await insideExisting(activeWorkspace(), 'paper-jobs')
       const entries = await readdir(directory, { withFileTypes: true })
       const jobs = await Promise.all(entries.filter(entry => entry.isDirectory() && z.uuid().safeParse(entry.name).success)
-        .map(entry => readJson(join(directory, entry.name, 'job.json'), null)))
-      return jobs.filter(Boolean).map(data => present(jobSchema.parse(data)))
+        .map(async entry => {
+          const jobDirectory = join(directory, entry.name)
+          const data = await readJson(join(jobDirectory, 'job.json'), null)
+          return data ? present(jobSchema.parse(data), jobDirectory) : null
+        }))
+      return jobs.filter(job => job !== null)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     })
     api.post('/jobs', async (request, reply) => {
@@ -168,7 +175,7 @@ export async function launchStudio({
         activity(found.directory), readJobUsage(found.directory, found.job.glossarySearchRequests),
         findCoordinatorSession(found.directory),
       ])
-      return { ...present(found.job), activity: events, usage, canContinue: Boolean(sessionFile) }
+      return { ...await present(found.job, found.directory), activity: events, usage, canContinue: Boolean(sessionFile) }
     })
     api.get('/jobs/:id/pdf/:edition', async (request, reply) => {
       const { id, edition } = pdfParams.parse(request.params)
@@ -206,7 +213,17 @@ export async function launchStudio({
   if (devFrontend) {
     await devFrontend(app)
   } else if (frontend !== false) {
-    await app.register(fastifyStatic, { root: fileURLToPath(new URL('../dist/web/', import.meta.url)) })
+    const root = fileURLToPath(new URL('../dist/web/', import.meta.url))
+    const assets = join(root, 'assets')
+    await app.register(fastifyStatic, {
+      root,
+      cacheControl: false,
+      setHeaders(reply, file) {
+        const fingerprinted = dirname(file) === assets && /-[A-Za-z0-9_-]{8}\.(?:js|mjs|css)$/.test(basename(file))
+        const versionedCMap = /^pdfjs-\d+\.\d+\.\d+[\\/]cmaps[\\/][^\\/]+\.bcmap$/.test(relative(assets, file))
+        reply.header('Cache-Control', fingerprinted || versionedCMap ? 'public, max-age=31536000, immutable' : 'no-cache')
+      },
+    })
   }
 
   const origin = await app.listen({ port, host: '127.0.0.1' })

@@ -1,5 +1,12 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { Tabs } from '@base-ui/react/tabs'
+import AlertRegular from '@mingcute/react/core-regular/alert'
+import CheckRegular from '@mingcute/react/core-regular/check'
+import DotRegular from '@mingcute/react/core-regular/dot'
+import DownloadRegular from '@mingcute/react/core-regular/download'
+import FileRegular from '@mingcute/react/core-regular/file'
+import LoadingRegular from '@mingcute/react/core-regular/loading'
+import SendPlaneRegular from '@mingcute/react/core-regular/send-plane'
 import { lazy, Suspense, useState } from 'react'
 import { glossaryPath, type Job, type JobDetail, type ActivityEntry, type JobUsage } from '../../src/contracts.ts'
 import { Badge } from './ui/badge.tsx'
@@ -60,9 +67,9 @@ function PdfActions({ job }: { job: JobDetail }) {
   const endpoint = '/api/jobs/' + job.id + '/pdf/'
   const translated = job.finalPdf ? endpoint + 'translated' : undefined
   return <div className="pdf-actions">
-    {translated && <a className="pdf-download" href={translated + '?download=1'} download>下载最终 PDF ↓</a>}
+    {translated && <a className="pdf-download" href={translated + '?download=1'} download><DownloadRegular size={16} aria-hidden="true" />下载最终 PDF</a>}
     <Dialog.Root>
-      <Dialog.Trigger render={<Button variant="outline" />}>{translated ? '对比原文与译文' : '预览原文 PDF'}</Dialog.Trigger>
+      <Dialog.Trigger render={<Button variant="outline" />}><FileRegular aria-hidden="true" />{translated ? '对比原文与译文' : '预览原文 PDF'}</Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Backdrop className="pdf-backdrop" />
         <Dialog.Popup className="pdf-dialog">
@@ -104,8 +111,9 @@ function Activity({ job }: { job: JobDetail }) {
     {visibleActivity(job.activity).map((entry, index) => {
       const active = job.status === 'running' && entry.kind === 'tool'
       const marker = active ? '执行中' : entry.kind === 'tool_done' ? '完成' : entry.kind === 'error' ? '错误' : ''
+      const MarkerIcon = active ? LoadingRegular : entry.kind === 'tool_done' ? CheckRegular : entry.kind === 'error' ? AlertRegular : DotRegular
       return <li className={active ? 'active' : entry.kind} key={entry.at + ':' + index}>
-        <span className="event-icon" aria-label={marker || undefined}>{active ? '◌' : entry.kind === 'tool_done' ? '✓' : entry.kind === 'error' ? '!' : '·'}</span>
+        <MarkerIcon className="event-icon" size={16} aria-label={marker || undefined} />
         <div><span>{activityMessage(entry)}</span>
           <small className="event-meta">{roleNames[entry.agent]}{active && ' · 执行中'}</small>
           {entry.target && <code className="tool-target">{entry.target}</code>}
@@ -154,7 +162,7 @@ function JobDetailView({ job, download, continueJob, continuing }: { job: JobDet
         {!job.finalPdf && <PdfActions job={job} />}
         {files.length > 0 && <ul className="artifacts">{files.map(path => <li key={path}>
           <button title={path} onClick={() => download(job.id, path)}>
-            <span>{path === glossaryPath ? '术语表' : path.replace(/^output\//, '')}</span> <span aria-hidden="true">↓</span>
+            <span>{path === glossaryPath ? '术语表' : path.replace(/^output\//, '')}</span><DownloadRegular size={16} aria-hidden="true" />
           </button>
         </li>)}</ul>}
       </Tabs.Panel>
@@ -167,7 +175,7 @@ function JobDetailView({ job, download, continueJob, continuing }: { job: JobDet
       <div className="prompt-line">
         <textarea id="continue-prompt" name="prompt" rows={2} maxLength={6000} required value={prompt}
           onChange={event => setPrompt(event.target.value)} placeholder="希望下一步做什么？" disabled={continuing || job.status === 'running'} />
-        <Button type="submit" disabled={!prompt.trim() || continuing || job.status === 'running'}>发送 <span aria-hidden="true">↑</span></Button>
+        <Button type="submit" disabled={!prompt.trim() || continuing || job.status === 'running'}>发送 <SendPlaneRegular aria-hidden="true" /></Button>
       </div>
     </form>}
   </article>
