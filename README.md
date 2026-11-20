@@ -14,7 +14,7 @@ npx --yes --package=git+https://github.com/yy4382/nlp-project.git#pi-studio pape
 2. 输入 arXiv ID、arXiv 链接或 PDF 链接，然后创建任务。
 3. 在任务详情查看产物。编译完成后可以下载译文 PDF，或并排阅读原文和译文。
 
-也可以在启动命令末尾加 `--workspace <path>` 直接指定目录，或加 `--no-open` 只打印工作台地址。默认地址是 `http://127.0.0.1:7367`，可通过 `--port <number>` 修改。工作台按浏览器地址记住目录，点击「取消选择」可清除记录。每次任务的文件保存在 `paper-jobs/<id>/`。
+也可以在启动命令末尾加 `--workspace <path>` 直接指定目录，或加 `--no-open` 只打印工作台地址。默认可访问 `http://127.0.0.1:7367` 或 `http://localhost:7367`，可通过 `--port <number>` 修改端口。工作台按浏览器地址记住目录，点击「取消选择」可清除记录。每次任务的文件保存在 `paper-jobs/<id>/`。
 
 ## 开发者快速开始
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
-import { createServer, type ServerResponse } from 'node:http'
+import { createServer, get as httpGet, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -238,7 +238,24 @@ test('Studio routes translation through a separate real Pi SDK session', async t
 
   assert.equal(new URL(studio.url).hash, '')
   assert.equal((await fetch(origin + '/api/workspace')).status, 200)
-  assert.equal((await fetch(origin + '/api/workspace', { headers: { Origin: 'https://example.org' } })).status, 403)
+  const localhost = 'http://localhost:' + new URL(origin).port
+  const local = await fetch(localhost + '/api/workspace', {
+    method: 'POST',
+    headers: { Origin: localhost, 'content-type': 'application/json' },
+    body: JSON.stringify({ path: null }),
+  })
+  assert.equal(local.status, 200)
+  const denied = await fetch(origin + '/api/workspace', { headers: { Origin: 'https://example.org' } })
+  assert.equal(denied.status, 403)
+  const { error } = await denied.json()
+  assert.ok(error.includes(origin) && error.includes(localhost))
+  const otherHostStatus = await new Promise<number | undefined>((resolve, reject) => {
+    httpGet(origin + '/api/workspace', { headers: { Host: 'example.org:' + new URL(origin).port } }, response => {
+      response.resume()
+      resolve(response.statusCode)
+    }).on('error', reject)
+  })
+  assert.equal(otherHostStatus, 403)
   assert.equal((await (await request('/api/workspace')).json()).workspace, null)
   assert.equal((await (await request('/api/workspace', { path: '' })).json()).workspace, root)
   assert.deepEqual(await readdir(root), ['paper-jobs'])

@@ -55,7 +55,7 @@ export async function launchStudio({
       'Referrer-Policy': 'no-referrer',
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': devFrontend
-        ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:*; frame-ancestors 'none'"
+        ? "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; frame-ancestors 'none'"
         : "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     })
   })
@@ -82,7 +82,7 @@ export async function launchStudio({
     return directory && data ? { directory, job: jobSchema.parse(data) } : null
   }
 
-  let origin = ''
+  const localOrigins: string[] = []
   const workspaceState = async () => ({
     workspace: selected,
     current: launchDirectory,
@@ -90,9 +90,10 @@ export async function launchStudio({
   })
   await app.register(async api => {
     api.addHook('onRequest', async (request, reply) => {
-      if (request.headers.host !== new URL(origin).host ||
-          (request.headers.origin && request.headers.origin !== origin)) {
-        return reply.code(403).send({ error: '请从本地工作台访问。' })
+      const requestUrlOrigin = 'http://' + request.headers.host
+      const clientOrigin = request.headers.origin
+      if (!localOrigins.includes(requestUrlOrigin) || (clientOrigin && clientOrigin !== requestUrlOrigin)) {
+        return reply.code(403).send({ error: '请通过本机工作台地址访问。可用地址为 ' + localOrigins.join(' 或 ') + '。' })
       }
     })
     api.get('/workspace', workspaceState)
@@ -172,6 +173,10 @@ export async function launchStudio({
     await app.register(fastifyStatic, { root: fileURLToPath(new URL('../dist/web/', import.meta.url)) })
   }
 
-  origin = await app.listen({ port, host: '127.0.0.1' })
+  const origin = await app.listen({ port, host: '127.0.0.1' })
+  const address = new URL(origin)
+  localOrigins.push(address.origin)
+  address.hostname = 'localhost'
+  localOrigins.push(address.origin)
   return { server: app.server, close: () => app.close(), url: origin }
 }
