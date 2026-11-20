@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { access, lstat, mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
-import { dirname, relative } from 'node:path'
+import { dirname, relative, sep } from 'node:path'
 import {
   createEditToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition,
   defineTool, detectSupportedImageMimeTypeFromFile,
@@ -16,7 +16,7 @@ export function piFileTools(cwd: string) {
   }
 
   function writable(path: string) {
-    const file = relative(cwd, path)
+    const file = relative(cwd, path).replaceAll(sep, '/')
     if (!file.startsWith('output/tex/') &&
       !file.startsWith('output/fragments/') && file !== 'output/layout-notes.md' && file !== glossaryPath) {
       throw new Error('该路径不在当前文件写入范围内。')
@@ -26,7 +26,7 @@ export function piFileTools(cwd: string) {
 
   async function makeDirectory(path: string) {
     // Pi calls mkdir before writeFile, so check the nearest existing ancestor first.
-    const file = relative(cwd, path)
+    const file = relative(cwd, path).replaceAll(sep, '/')
     within(cwd, file)
     try {
       await lstat(path)
