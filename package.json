@@ -3,6 +3,7 @@
   "version": "0.3.0",
   "description": "A local academic paper translation studio powered by Pi Coding Agent",
   "type": "module",
+  "packageManager": "pnpm@12.15.0",
   "bin": {
     "paper-translate": "./dist/paper-translate.js"
   },
@@ -15,11 +16,11 @@
   },
   "scripts": {
     "dev": "node --env-file-if-exists=.env --watch --import tsx bin/paper-translate.ts --dev --no-open",
-    "build": "tsdown && vite build",
+    "build": "pnpm run prepare",
     "start": "node --env-file-if-exists=.env dist/paper-translate.js",
     "check": "tsc --noEmit",
     "test": "tsx --test test/*.test.ts",
-    "prepare": "npm run build"
+    "prepare": "tsdown && vite build"
   },
   "license": "UNLICENSED",
   "dependencies": {
@@ -43,6 +44,7 @@
     "@vitejs/plugin-react": "^6.3.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "pdfjs-dist": "6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",

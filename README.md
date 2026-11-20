@@ -11,22 +11,22 @@ gh auth setup-git
 npx --yes --package=git+https://github.com/yy4382/nlp-project.git#pi-studio paper-translate
 ```
 
-本地开发：
+本地开发使用 pnpm 12.15.0。通过 GitHub 运行上面的 `npx` 命令时无需安装 pnpm。
 
 ```bash
-npm ci
-npm run dev
-npm run check
-npm test
+pnpm install --frozen-lockfile
+pnpm dev
+pnpm check
+pnpm test
 ```
 
 在工作台输入目录路径，或点击「使用当前目录」选择启动命令所在目录。保存时会创建缺失的目录及其父目录。浏览器会记住上次选择的目录，点击「取消选择」会清除记录。重启后请用同一个浏览器访问默认的 `http://127.0.0.1:7367`。指定其他 `--port` 时，浏览器会按地址分别记忆。可用 `--workspace <path>` 为本次启动指定目录，或用 `--no-open` 只打印本地访问地址。每个任务建立一个 `paper-jobs/<id>/`，执行记录和产物均可在工作台查看。
 
-`npm run dev` 启动 TypeScript 后端和支持热更新的 Vite 工作台。发布构建用 `npm run build`，再用 `npm start -- --no-open` 验证构建产物。后端使用 Fastify 和 tsdown，前端使用 React、TanStack Query、Tailwind CSS 和 shadcn/ui 的 Base UI 组件。
+`pnpm dev` 启动 TypeScript 后端和支持热更新的 Vite 工作台。发布构建用 `pnpm build`，再用 `pnpm start --no-open` 验证构建产物。后端使用 Fastify 和 tsdown，前端使用 React、TanStack Query、Tailwind CSS 和 shadcn/ui 的 Base UI 组件。
 
 ## 模型和本地工具
 
-本地运行时，`npm run dev` 和 `npm start` 会读取项目目录里的 `.env`。在其中设置 `DEEPSEEK_API_KEY` 后，两个角色默认使用 `deepseek/deepseek-flash`。通过 npx 运行时，在启动终端中设置环境变量。
+本地运行时，`pnpm dev` 和 `pnpm start` 会读取项目目录里的 `.env`。在其中设置 `DEEPSEEK_API_KEY` 后，两个角色默认使用 `deepseek/deepseek-flash`。通过 npx 运行时，在启动终端中设置环境变量。
 
 Paper Studio 在各工作目录的 `paper-jobs/.pi/` 下使用独立的 Pi 配置。要使用自定义模型或持久凭据，在该目录放置独立的 `models.json`、`auth.json` 和 `settings.json`。个人 Pi 的配置路径独立。可用以下环境变量覆盖两个角色的模型，格式为 `provider/model-id`。翻译子 Agent 缺省时继承主 Agent 的模型。
 
@@ -43,7 +43,7 @@ PDF 路线需要 Poppler 的 `pdfinfo`、`pdftotext` 和 `pdftohtml`。macOS 可
 
 ```bash
 docker build -t paper-studio-tex ./tex
-PAPER_AGENT_TEX_IMAGE=paper-studio-tex npm start
+PAPER_AGENT_TEX_IMAGE=paper-studio-tex pnpm start
 ```
 
 编译容器在断网模式下只挂载任务的 TeX 副本。未检测到编译环境时，已生成的译稿会保留，任务标记为待排版验收。Pi 会将所读论文片段发给配置的模型服务，会议查询会将用于检索的论文标题发送给 Crossref。
