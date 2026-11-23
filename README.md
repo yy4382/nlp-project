@@ -105,4 +105,10 @@ PAPER_AGENT_TEX_IMAGE=paper-studio-tex pnpm start
 
 任务详情从主、子 Agent 的 Pi 会话汇总 token、缓存命中率和费用。命中率按缓存读取 token 占总输入 token 的比例计算。直连 DeepSeek 时，按当前官方人民币单价和每次请求的北京时间计算峰谷费用。法定假日日历覆盖 2026 和 2027 年。其他服务商按 Pi 记录的美元金额换算，默认估算汇率为 7.2，可用 `PAPER_AGENT_USD_CNY_RATE` 设置。历史任务也按当前价目表估算。 [DeepSeek 人民币价目表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [全国年节及纪念日放假办法](https://xzfg.moj.gov.cn/law/download?LawID=1737&type=pdf)
 
+## 翻译质量评测
+
+默认翻译提示词区分训练所得的结果与可训练能力。GLU 委派初稿的目标检查从 1/4 提高到 3/4；独立验证、留出集和两条整篇交付路线均通过各自的验收门槛。整篇验收未测同篇基线的提升幅度。
+
+[评测与回滚指南](evals/README.md)包含离线预览、评分命令与数据边界。[验收记录](report.md#纯-pdf-正式验收通过并更新默认规则)区分模拟模型、真实模型调用、编译与发布。凭据、译稿、PDF、会话和费用账本均不随源码提交。
+
 [协作约定](AGENTS.md) · [课程报告草稿](report.md) · [Pi SDK](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/sdk.md) · [Pi 模型配置](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md)

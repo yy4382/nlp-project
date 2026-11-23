@@ -13,5 +13,5 @@
     "types": ["node", "vite/client"],
     "paths": { "@/*": ["./web/*"] }
   },
-  "include": ["bin", "src", "test", "web", "*.config.ts"]
+  "include": ["bin", "evals", "src", "test", "web", "*.config.ts"]
 }

@@ -264,7 +264,7 @@ const latexmkFlags = new Set([
   '-recorder', '-bibtex', '-bibtex-', '-bibtex-cond', '-version', '-help',
 ])
 
-export async function runLatexmk(cwd: string, args: string[], compiler: TexCompiler, signal?: AbortSignal) {
+export async function runLatexmk(cwd: string, args: string[], compiler: TexCompiler, signal?: AbortSignal, sourceDate?: number) {
   const tree = await insideExisting(cwd, 'output/tex')
   const last = args.at(-1)
   const main = last && !last.startsWith('-') && /\.tex$/i.test(last) ? last : undefined
@@ -290,14 +290,14 @@ export async function runLatexmk(cwd: string, args: string[], compiler: TexCompi
   if (main) await insideExisting(tree, main)
   const { stdout, stderr } = await runTex(cwd, tree, compiler, 'latexmk', [
     '-norc', '-latexoption=-no-shell-escape', ...args,
-  ], signal)
+  ], signal, sourceDate)
   return {
     pdf: jobName ? join('output/tex', buildDirectory, directory, jobName + '.pdf') : undefined,
     log: (stdout + stderr).slice(-2500),
   }
 }
 
-export async function runXeLaTeX(cwd: string, args: string[], compiler: TexCompiler, signal?: AbortSignal) {
+export async function runXeLaTeX(cwd: string, args: string[], compiler: TexCompiler, signal?: AbortSignal, sourceDate?: number) {
   const tree = await insideExisting(cwd, 'output/tex')
   const managedOptions = ['shell-escape', 'shell-restricted', 'enable-write18', 'cnf-line', 'output-driver']
   for (const [index, arg] of args.entries()) {
@@ -313,7 +313,7 @@ export async function runXeLaTeX(cwd: string, args: string[], compiler: TexCompi
       if (directory) await insideExisting(tree, directory)
     }
   }
-  const { stdout, stderr } = await runTex(cwd, tree, compiler, 'xelatex', ['-no-shell-escape', ...args], signal)
+  const { stdout, stderr } = await runTex(cwd, tree, compiler, 'xelatex', ['-no-shell-escape', ...args], signal, sourceDate)
   const output = stdout.match(/^Output written on "?([^"\n]+\.pdf)"? \(/m)?.[1]
   return {
     pdf: output ? join('output/tex', output) : undefined,
@@ -323,8 +323,10 @@ export async function runXeLaTeX(cwd: string, args: string[], compiler: TexCompi
 
 async function runTex(
   cwd: string, tree: string, compiler: TexCompiler,
-  command: 'latexmk' | 'xelatex', args: string[], signal?: AbortSignal,
+  command: 'latexmk' | 'xelatex', args: string[], signal?: AbortSignal, sourceDate?: number,
 ) {
+  // A pinned date makes TeX logs and \today reproducible for metered evaluation replays.
+  const date = sourceDate === undefined ? {} : { SOURCE_DATE_EPOCH: String(sourceDate), FORCE_SOURCE_DATE: '1' }
   const options = { timeout: 120_000, maxBuffer: 2 * 1024 * 1024, signal }
   try {
     if (compiler.kind === 'docker') {
@@ -334,7 +336,7 @@ async function runTex(
         '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
         '--memory', '1g', '--pids-limit', '128', '--read-only', '--tmpfs', '/tmp:size=256m',
         '--mount', `type=bind,src=${tree},target=/work`,
-        '-e', 'HOME=/tmp', '-w', '/work', '--entrypoint', command,
+        '-e', 'HOME=/tmp', ...Object.entries(date).flatMap(([name, value]) => ['-e', `${name}=${value}`]), '-w', '/work', '--entrypoint', command,
         compiler.image, ...args,
       ]
       return await exec('docker', dockerArgs, options).catch(async error => {
@@ -354,7 +356,7 @@ async function runTex(
           PATH: compiler.path, LANG: process.env.LANG, LC_ALL: process.env.LC_ALL,
           TMPDIR: scratch, XDG_CACHE_HOME: scratch,
           TEXMFHOME: scratch, TEXMFVAR: scratch, TEXMFCONFIG: scratch, TEXMFCACHE: scratch,
-          openin_any: 'p', openout_any: 'p',
+          openin_any: 'p', openout_any: 'p', ...date,
         },
       })
     } finally {

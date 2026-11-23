@@ -4,6 +4,37 @@ import { insideWrite, piProfilePath } from './workspace.ts'
 
 const deepseekDefault = 'deepseek/deepseek-flash'
 
+export interface MeteredPaperModel {
+  jobId: string
+  /** Unix seconds used as SOURCE_DATE_EPOCH so rebuilt compile logs match. */
+  sourceDate?: number
+  /** Evaluation hook after each translator task, for example to stop at the first draft. */
+  afterTranslatorTask?: (cwd: string) => Promise<void>
+  baseUrl: string
+  token: string
+  model: string
+}
+
+export async function loadMeteredPaperModels(workspace: string, relay: MeteredPaperModel) {
+  const url = new URL(relay.baseUrl)
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.pathname !== '/v1' ||
+      url.username || url.password || url.search || url.hash) throw new Error('计量模型需要本机代理。')
+  const agentDir = await insideWrite(workspace, piProfilePath)
+  await mkdir(agentDir, { recursive: true, mode: 0o700 })
+  const runtime = await ModelRuntime.create({
+    authPath: await insideWrite(agentDir, 'metered-auth.json'), modelsPath: null, refreshOnCreate: false,
+    modelsStorePath: await insideWrite(agentDir, 'metered-models-store.json'),
+  })
+  runtime.registerProvider('paper-eval', {
+    api: 'openai-completions', baseUrl: relay.baseUrl, apiKey: relay.token,
+    models: [{ id: relay.model, name: relay.model, input: ['text'], reasoning: false, contextWindow: 262_144, maxTokens: 16_384,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+  })
+  const model = runtime.getModel('paper-eval', relay.model)
+  if (!model) throw new Error('无法初始化计量模型。')
+  return { agentDir, runtime, lead: model, translator: model }
+}
+
 export async function loadPaperModels(workspace: string, env: NodeJS.ProcessEnv = process.env) {
   const agentDir = await insideWrite(workspace, piProfilePath)
   await mkdir(agentDir, { recursive: true, mode: 0o700 })

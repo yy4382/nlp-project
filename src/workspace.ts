@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile, rename } from 'node:fs/promises'
@@ -94,15 +94,21 @@ export async function findCoordinatorSession(cwd: string) {
   }
 }
 
-export async function makeJob(workspace: string, input: string) {
-  const id = randomUUID()
+/** A UUID-shaped ID derived from a seed, for jobs and sessions that must match on rebuild. */
+export function stableUuid(seed: string) {
+  const hex = createHash('sha256').update(seed).digest('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+}
+
+export async function makeJob(workspace: string, input: string, fixed?: { id: string; createdAt: string }) {
+  const id = fixed?.id ?? randomUUID()
   const jobs = await insideExisting(workspace, 'paper-jobs')
   const cwd = join(jobs, id)
   await mkdir(cwd, { mode: 0o700 })
   for (const folder of ['inputs/source', 'inputs/pdf', 'inputs/template', 'output/tex', 'output/fragments', 'sessions']) {
     await mkdir(join(cwd, folder), { recursive: true })
   }
-  const job: Job = { id, input, cwd, status: 'running', createdAt: new Date().toISOString(), artifacts: [] }
+  const job: Job = { id, input, cwd, status: 'running', createdAt: fixed?.createdAt ?? new Date().toISOString(), artifacts: [] }
   await saveJson(join(cwd, 'job.json'), job)
   return job
 }
