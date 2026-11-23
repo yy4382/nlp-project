@@ -331,7 +331,7 @@ test('the coordinator selects child tasks and can resume the original Pi transla
     async run(job, paper, workspace, continuation) {
       if (!continuation) {
         await writeFile(join(job.cwd, file), 'An academic translation test.')
-        await symlink(root, join(job.cwd, 'output/tex/link'))
+        await symlink(root, join(job.cwd, 'output/tex/link'), process.platform === 'win32' ? 'junction' : 'dir')
       }
       await runJob(job, paper, workspace, continuation)
     },
@@ -513,4 +513,24 @@ test('the application Pi profile and DeepSeek key take precedence over personal 
   assert.equal(models.translator, models.lead)
   assert.equal(models.runtime.getProviderAuthStatus('deepseek').source, 'runtime')
   assert.deepEqual(await readdir(personalProfile), ['settings.json'])
+})
+
+// Exercise the actual Windows executables; the POSIX argv fixture above is skipped on Windows.
+test('Windows compiles and publishes a Chinese PDF using local TeX', { skip: process.platform !== 'win32' }, async t => {
+  const compiler = await resolveTexCompiler()
+  if (compiler?.kind !== 'local') return t.skip('Local TeX is not installed')
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'paper-tex-win-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(root, 'output/tex/nested'), { recursive: true })
+  await writeFile(join(root, 'output/tex/nested/main.tex'), String.raw`\documentclass{ctexart}
+\begin{document}中文编译测试。$y=\sum_i w_i x_i$\end{document}`)
+  const direct = await runXeLaTeX(root, ['-interaction=nonstopmode', '-halt-on-error', 'nested/main.tex'], compiler)
+  assert.equal(direct.pdf, 'output/tex/main.pdf')
+  assert.equal((await publishTexPdf(root, direct.pdf)).path, finalPdfPath)
+  assert.ok((await readFile(join(root, finalPdfPath))).subarray(0, 5).equals(Buffer.from('%PDF-')))
+  if (compiler.latexmk) {
+    const built = await runLatexmk(root, ['-xelatex', '-interaction=nonstopmode', '-halt-on-error', '-cd', 'nested/main.tex'], compiler)
+    assert.equal(built.pdf, 'output/tex/nested/main.pdf')
+    await publishTexPdf(root, built.pdf)
+  }
 })

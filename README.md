@@ -62,6 +62,22 @@ pnpm start --no-open --port 0
 
 `--port 0` 会分配一个空闲端口。打开最后一条命令打印的地址即可预览发布构建。发布入口用 Fastify 提供构建好的静态文件。
 
+### Windows（PowerShell）
+
+在仓库根目录使用 Node.js 22.19+ 和 pnpm 12.15.0。如果已有 pnpm 12.15.0，可直接执行后两条命令。使用 `pnpm.cmd` 可以避开 PowerShell 对 `pnpm.ps1` 的执行策略限制。
+
+```powershell
+npm.cmd install --global pnpm@12.15.0
+pnpm.cmd install --frozen-lockfile
+pnpm.cmd start --no-open --workspace .
+```
+
+安装依赖时会构建工作台。已有可用的 Corepack 时，也可以用 `corepack pnpm` 替代 `pnpm.cmd`。打开终端打印的地址，默认是 [http://127.0.0.1:7367](http://127.0.0.1:7367)。翻译前按下节配置仓库根目录的 `.env`。如果通过 `npx` 启动，则在同一 PowerShell 会话中用 `$env:DEEPSEEK_API_KEY = '<你的密钥>'` 设置环境变量。
+
+- **提取 PDF 正文与坐标**需要 [Poppler](https://poppler.freedesktop.org/) 的 `pdfinfo.exe`、`pdftotext.exe` 和 `pdftohtml.exe`。如果本机已有这三个命令，可以直接使用。
+- **编译中文译文 PDF**可安装 [TeX Live](https://tug.org/texlive/windows.html)，并确保安装包含 XeLaTeX、中文排版所需的宏包和字体（例如 `ctex` 和 Fandol）。`latexmk.exe` 可用于多轮编译；单次编译使用 `xelatex.exe`。
+- 将所需工具的可执行文件目录加入 Windows 用户 `PATH`，然后重新打开 PowerShell 再启动工作台。可用 `Get-Command pdfinfo.exe,pdftotext.exe,pdftohtml.exe` 和 `Get-Command xelatex.exe,latexmk.exe` 分别检查两组工具。
+
 ## 模型和本地工具
 
 本地运行时，`pnpm dev` 和 `pnpm start` 会读取项目目录里的 `.env`。在其中设置 `DEEPSEEK_API_KEY` 后，各 Agent 默认使用 `deepseek/deepseek-flash`。通过 npx 运行时，在启动终端中设置环境变量。
@@ -75,7 +91,7 @@ export PAPER_AGENT_TRANSLATOR_MODEL='provider/translator-model'
 
 PDF 路线需要 Poppler 的 `pdfinfo`、`pdftotext` 和 `pdftohtml`。macOS 可用 `brew install poppler`。下载使用 Node.js 原生 `fetch`。
 
-工作台会自动查找本机的 `xelatex`。安装了 `latexmk` 时还可自动处理多轮编译。macOS 支持 MacTeX 的 `/Library/TeX/texbin`，Linux 支持发行版提供的命令以及 `/usr/local/texlive` 下的独立安装。自定义安装可将命令所在目录加入启动环境的 `PATH`。中文排版还需要 TeX 安装提供相应宏包和字体。
+工作台会自动查找本机的 `xelatex`。安装了 `latexmk` 时还可自动处理多轮编译。Windows 在 `PATH` 中查找相应的 `.exe`。macOS 支持 MacTeX 的 `/Library/TeX/texbin`，Linux 支持发行版提供的命令以及 `/usr/local/texlive` 下的独立安装。自定义安装可将命令所在目录加入启动环境的 `PATH`。中文排版还需要 TeX 安装提供相应宏包和字体。
 
 主 Agent 可以调用 `xelatex` 或 `latexmk`，以参数数组指定编译方式。例如，`latexmk` 可接收 `["-xelatex", "-interaction=nonstopmode", "main.tex"]` 并自动处理多轮编译。若 Homebrew 列出了 `mactex-no-gui` 但 `/Library/TeX/texbin/xelatex` 缺失，可执行 `brew reinstall --cask mactex-no-gui` 重新运行系统安装器。
 
