@@ -9,7 +9,7 @@ import { z } from 'zod'
 import { glossaryPath, subagentRoles, type SubagentRole, type ActivityEntry, type Job } from './contracts.ts'
 import { errorMessage, hasErrorCode } from './errors.ts'
 import { paperPrompts } from './paper-prompts.ts'
-import { piFileTools } from './pi-files.ts'
+import { piFileTools, type PiFileScope } from './pi-files.ts'
 import { loadMeteredPaperModels, loadPaperModels, type MeteredPaperModel } from './pi-profile.ts'
 import { acquirePdf, acquireSource, acquireTemplate, findVenue, inspectPage, paperInput, prepareTex, publishTexPdf, runLatexmk, runXeLaTeX, saveOriginalPdf } from './source.ts'
 import { searchTerminology, terminologyPrompt } from './terminology.ts'
@@ -201,11 +201,15 @@ export interface JobContinuation {
   sessionFile: string
 }
 
-export async function runMeteredTranslation(job: Job, workspace: string, model: MeteredPaperModel, prompt: string, task: string, signal: AbortSignal) {
+export async function runMeteredTranslation(
+  job: Job, workspace: string, model: MeteredPaperModel, prompt: string, task: string, signal: AbortSignal,
+  scope?: { tools: readonly string[]; files: PiFileScope },
+) {
   const models = await loadMeteredPaperModels(workspace, model)
   return runSession({
     cwd: job.cwd, role: '翻译子 Agent', folder: 'translator', systemPrompt: prompt,
-    message: task, tools: piFileTools(job.cwd), model: models.translator, models, log: () => {}, signal, metered: true,
+    message: task, tools: piFileTools(job.cwd, scope?.files).filter(tool => !scope || scope.tools.includes(tool.name)),
+    model: models.translator, models, log: () => {}, signal, metered: true,
   })
 }
 

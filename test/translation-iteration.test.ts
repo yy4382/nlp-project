@@ -349,9 +349,9 @@ test('promotion changes only the translator rule and handles a restart after the
   await assert.rejects(promoteTranslator(baseline, 'baseline\ndifferent rule', target), { reason: 'source-changed' })
 })
 
-function stream(content: object, stop: string) {
+function stream(content: object, stop: string, model = 'deepseek-flash') {
   const frame = (delta: object, finish_reason: string | null = null) => ({
-    id: 'mock-pi', object: 'chat.completion.chunk', model: 'deepseek-flash', choices: [{ index: 0, delta, finish_reason }],
+    id: 'mock-pi', object: 'chat.completion.chunk', model, choices: [{ index: 0, delta, finish_reason }],
   })
   return new Response([
     frame({ role: 'assistant' }), frame(content), frame({}, stop),
@@ -397,6 +397,225 @@ test('the real Pi replay uses the metered relay for each native file-tool turn',
     await assert.rejects(transport.replay('test', realReplay.sample, 'Different prompt'), { reason: 'configuration-changed' })
     assert.equal(calls, 3)
     assert.equal(state.accounting().estimated, 2_100)
+  })
+})
+
+test('a configured Pi translation meters its selected route and native tools offline', async t => {
+  const root = await directory(t)
+  const model = 'offline-model'
+  const baseUrl = 'https://offline.invalid/v1'
+  const output = '登记样例译文'
+  let calls = 0
+  const request: typeof fetch = async (url, init) => {
+    if (url === `${baseUrl}/models`) return Response.json({ data: [{ id: model }] })
+    assert.equal(url, `${baseUrl}/chat/completions`)
+    const body = JSON.parse(String(init?.body))
+    assert.equal(body.model, model)
+    assert.equal(body.max_completion_tokens, 512)
+    assert.equal(body.max_tokens, undefined)
+    assert.equal(body.thinking, undefined)
+    assert.deepEqual(body.tools.map((tool: { function: { name: string } }) => tool.function.name), ['read', 'write'])
+    if (++calls === 4) return stream({ content: '已保存。' }, 'stop', model)
+    const tool = calls < 3 ? 'read' : 'write'
+    const args = calls === 1 ? { path: 'job.json' } : calls === 2 ? { path: 'inputs/source/draft.txt' }
+      : { path: 'output/fragments/translation.txt', content: output }
+    if (calls === 2) assert.ok(JSON.stringify(body.messages).includes('不在当前文件读取范围'))
+    if (calls === 3) assert.ok(JSON.stringify(body.messages).includes('登记的待修订稿'))
+    return stream({ tool_calls: [{ index: 0, id: `call_${calls}`, type: 'function',
+      function: { name: tool, arguments: JSON.stringify(args) } }] }, 'tool_calls', model)
+  }
+  await withIterationState(root, async state => {
+    state.put('budget', { opening: 0, cap: 1_000_000 })
+    const transport = new IterationTransport(state, 'mock-key', request, { profile: {
+      mode: 'pi', model, baseUrl, keyEnv: 'MOCK_EVAL_KEY', tools: ['read', 'write'],
+      rates: { input: 3, output: 6 }, contextWindow: 16_384, maxInputBytes: 8_000, maxOutputTokens: 512, maxRequestsPerTrial: 4,
+    } })
+    const translate = () => transport.translateSample('configured', {
+      id: 'example', paper: 'sample-paper', source: 'example.txt', sha256: 'fixture',
+      input: 'Example source', terms: null, draftInput: '登记的待修订稿',
+    }, 'Translation prompt', 'Revise inputs/source/draft.txt and save the translation.')
+    assert.deepEqual(await translate(), { status: 'ok', translation: output })
+    state.put('configured', { finished: false })
+    assert.deepEqual(await translate(), { status: 'ok', translation: output })
+    assert.equal(calls, 4)
+    assert.equal(state.accounting().estimated, 4 * (150 * 3 + 50 * 6))
+    assert.ok(state.requestLog().every(entry => entry.responseModel === model))
+  })
+})
+
+test('configured Pi retains priced trial failures and blocks an unexpected response model', async t => {
+  const root = await directory(t)
+  const baseUrl = 'https://offline.invalid/v1'
+  const model = 'route-alias'
+  const responseModel = 'pinned-model-version'
+  let calls = 0
+  const request: typeof fetch = async (url, init) => {
+    if (url === `${baseUrl}/models`) return Response.json({ data: [{ id: model }] })
+    assert.equal(url, `${baseUrl}/chat/completions`)
+    const body = JSON.parse(String(init?.body))
+    assert.equal(body.max_tokens, 512)
+    assert.deepEqual(body.thinking, { type: 'disabled' })
+    switch (++calls) {
+      case 1: return stream({ content: 'Partial text' }, 'length', responseModel)
+      case 2: return stream({ tool_calls: [{ index: 0, id: 'call_write', type: 'function', function: {
+        name: 'write', arguments: JSON.stringify({ path: 'output/fragments/translation.txt', content: 'Saved partial draft' }),
+      } }] }, 'tool_calls', responseModel)
+      case 3: return stream({ content: 'Switched output' }, 'stop', 'unexpected-model')
+      default: return assert.fail('A cached or unapproved request was dispatched again')
+    }
+  }
+  await withIterationState(root, async state => {
+    state.put('budget', { opening: 0, cap: 1_000_000 })
+    const transport = new IterationTransport(state, 'mock-key', request, { profile: {
+      mode: 'pi', model, baseUrl, keyEnv: 'MOCK_EVAL_KEY', tools: ['read', 'write'], responseModel,
+      completionTokenField: 'max_tokens', disableThinking: true,
+      rates: { input: 3, output: 6 }, contextWindow: 16_384, maxInputBytes: 8_000, maxOutputTokens: 512, maxRequestsPerTrial: 1,
+    } })
+    const translate = (id: string) => transport.translateSample(id, {
+      id: 'example', paper: 'sample-paper', source: 'example.txt', sha256: 'fixture', input: 'Source', terms: null, draftInput: null,
+    }, 'Prompt', 'Write a translation.')
+    const truncated = { status: 'invalid', translation: null, failureReason: 'trial-invalid' }
+    assert.deepEqual(await translate('truncated'), truncated)
+    state.put('truncated', { finished: false })
+    assert.deepEqual(await translate('truncated'), truncated)
+    assert.deepEqual(await translate('local-cap'), { status: 'invalid', translation: 'Saved partial draft', failureReason: 'trial-request-limit' })
+    await assert.rejects(translate('switched'), { reason: 'model-provenance' })
+    assert.equal(state.accounting().estimated, 3 * (150 * 3 + 50 * 6))
+    assert.deepEqual(state.requestLog().map(row => row.responseModel), [responseModel, responseModel, 'unexpected-model'])
+    assert.equal(calls, 3)
+  })
+})
+
+test('a metered Pi stream timeout preserves its response receipt without pricing or retrying', async t => {
+  const root = await directory(t)
+  let catalog = 0
+  let calls = 0
+  const modelId = 'offline-model'
+  const route = 'https://offline.invalid/v1'
+  const request: typeof fetch = async (url, init) => {
+    if (url === `${route}/models`) {
+      catalog++
+      return Response.json({ data: [{ id: modelId }] })
+    }
+    assert.equal(url, `${route}/chat/completions`)
+    calls++
+    const signal = init?.signal
+    assert.ok(signal)
+    return new Response(new ReadableStream({
+      start(controller) { signal.addEventListener('abort', () => controller.error(signal.reason), { once: true }) },
+    }), {
+      headers: { 'x-request-id': 'gateway-123', 'request-id': 'ambiguous, duplicate', 'set-cookie': 'mock-private-cookie' },
+    })
+  }
+  const transportFor = (state: IterationState) => new IterationTransport(state, 'mock-key', request, { profile: {
+    mode: 'pi', model: modelId, baseUrl: route, keyEnv: 'MOCK_TIMEOUT_KEY', tools: ['read', 'write'],
+    rates: { input: 1, output: 4 }, contextWindow: 16384, maxInputBytes: 8192, maxOutputTokens: 512,
+    maxRequestsPerTrial: 3, requestTimeoutMs: 1_000,
+  } })
+  const run = (transport: IterationTransport, id: string) => transport.withPi(id, async ({ baseUrl, token, model }) => {
+    const response = await fetch(`${baseUrl}/chat/completions`, { method: 'POST', headers: { authorization: `Bearer ${token}` },
+      body: JSON.stringify({ model, stream: true, messages: [{ role: 'user', content: 'Mock translation task' }] }) })
+    assert.equal(response.status, 502)
+  })
+  await withIterationState(root, async state => {
+    state.put('budget', { opening: 0, cap: 1_000_000 })
+    await assert.rejects(run(transportFor(state), 'lost'), { reason: 'unknown-charge' })
+  })
+  await withIterationState(root, async state => {
+    const [row] = state.requestLog()
+    assert.equal(row.id, 'lost/pi-1')
+    assert.equal(row.costMicroCny, null)
+    assert.equal(row.finished, null)
+    assert.match(String(row.fingerprint), /^[a-f0-9]{64}$/u)
+    assert.deepEqual(row.responseReceipt, { httpStatus: 200, xRequestIdHeader: 'gateway-123', requestIdHeader: null,
+      receivedAt: row.responseReceipt?.receivedAt })
+    assert.ok(Date.parse(row.responseReceipt!.receivedAt) >= Date.parse(String(row.started)))
+    assert.equal(state.accounting().unpriced, 1)
+    assert.equal(state.accounting().reserved, row.reservedMicroCny)
+    const transport = transportFor(state)
+    await assert.rejects(run(transport, 'lost'), { reason: 'unknown-charge' })
+    await assert.rejects(run(transport, 'next'), { reason: 'unknown-charge' })
+  })
+  assert.equal(calls, 1)
+  assert.equal(catalog, 1)
+})
+
+test('configured Pi settles only a complete, unique terminal usage frame', async t => {
+  const root = await directory(t)
+  const modelId = 'offline-model'
+  const route = 'https://offline.invalid/v1'
+  const interim = { model: modelId, choices: [{ delta: { content: 'Draft' } }],
+    usage: { prompt_tokens: 10, completion_tokens: 2 } }
+  const finish = { model: modelId, choices: [{ finish_reason: 'stop' }] }
+  const terminal = { model: modelId, choices: [], usage: { prompt_tokens: 150, completion_tokens: 50 } }
+  const variants = [
+    { name: 'interim-only', frames: [interim, finish, '[DONE]'], priced: false },
+    { name: 'truncated-after-usage', frames: [interim, finish, terminal], priced: false },
+    { name: 'duplicate-terminal', frames: [interim, finish, terminal, terminal, '[DONE]'], priced: false },
+    { name: 'complete', frames: [interim, finish, terminal, '[DONE]'], priced: true },
+  ]
+  for (const { name, frames, priced } of variants) {
+    await t.test(name, async () => {
+      let calls = 0
+      const request: typeof fetch = async url => {
+        if (url === `${route}/models`) return Response.json({ data: [{ id: modelId }] })
+        assert.equal(url, `${route}/chat/completions`)
+        calls++
+        return new Response(frames.map(frame => `data: ${typeof frame === 'string' ? frame : JSON.stringify(frame)}\n\n`).join(''), {
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      }
+      await withIterationState(join(root, name), async state => {
+        state.put('budget', { opening: 0, cap: 1_000_000 })
+        const transport = new IterationTransport(state, 'offline-key', request, { profile: {
+          mode: 'pi', model: modelId, baseUrl: route, keyEnv: 'MOCK_KEY', tools: ['read', 'write'],
+          rates: { input: 1, output: 4 }, contextWindow: 16_384, maxInputBytes: 8192, maxOutputTokens: 512, maxRequestsPerTrial: 3,
+        } })
+        const run = () => transport.withPi('draft', async ({ baseUrl, token, model }) => {
+          const response = await fetch(`${baseUrl}/chat/completions`, { method: 'POST', headers: { authorization: `Bearer ${token}` },
+            body: JSON.stringify({ model, stream: true, messages: [{ role: 'user', content: 'Mock translation' }] }) })
+          await response.text()
+          return response.status
+        })
+        if (priced) {
+          assert.equal(await run(), 200)
+          assert.equal(await run(), 200)
+          assert.equal(state.accounting().estimated, 350)
+          assert.equal(state.accounting().reserved, 0)
+        } else {
+          await assert.rejects(run(), { reason: 'unknown-charge' })
+          await assert.rejects(run(), { reason: 'unknown-charge' })
+          assert.equal(state.accounting().estimated, 0)
+          assert.equal(state.accounting().reserved, 8192 + 4 * 512)
+        }
+        assert.equal(calls, 1)
+      })
+    })
+  }
+})
+
+test('Pi requests can replay after a Windows drive or UNC workspace path changes', async t => {
+  const root = await directory(t)
+  let calls = 0
+  const request: typeof fetch = async (url, init) => {
+    if (url === 'https://api.apikey.fan/v1/models') return Response.json({ data: [{ id: 'deepseek-flash' }] })
+    assert.equal(JSON.parse(String(init?.body)).messages[0].content, 'Prompt\n\n<cwd>\n.\n</cwd>')
+    calls++
+    return stream({ content: 'Draft' }, 'stop')
+  }
+  await withIterationState(root, async state => {
+    state.put('budget', { opening: 0, cap: 1_000_000 })
+    const transport = new IterationTransport(state, 'offline-key', request)
+    const send = (cwd: string) => transport.withPi('windows', async ({ baseUrl, token, model }) => {
+      const response = await fetch(`${baseUrl}/chat/completions`, { method: 'POST', headers: { authorization: `Bearer ${token}` },
+        body: JSON.stringify({ model, stream: true, messages: [{ role: 'system', content: `Prompt\n\n<cwd>\n${cwd}\n</cwd>` }] }) })
+      assert.equal(response.status, 200)
+      return response.text()
+    })
+    const reply = await send(String.raw`C:\work\task-one`)
+    assert.equal(await send(String.raw`D:\workspace\task-two`), reply)
+    assert.equal(await send(String.raw`\\server\share\task-three`), reply)
+    assert.equal(calls, 1)
   })
 })
 

@@ -1,5 +1,9 @@
 # 论文翻译提示词评测
 
+新实验使用 `node evals/iterate-translation.ts experiment --help`。按照[配置与执行指南](experiment-examples/README.md)，可用两套本地样例演练登记、盲评、冻结留出和决策，也可准备自己的论文清单与提示词文件。
+
+## 历史迭代记录
+
 本轮只在[默认翻译提示词](../src/paper-prompts.ts)中加一条规则：已完成训练得到的结果译为「学得的」或「通过训练得到的」；描述可训练能力时，保留「可学习」或「可训练」。协调提示词不变。历史基线和早期 `training-state` 候选保存在 [translation-variants.ts](translation-variants.ts)，与本轮最终候选分开。
 
 ## 运行和复核

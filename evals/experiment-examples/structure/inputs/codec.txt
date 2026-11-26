@@ -1,0 +1,1 @@
+Throughput follows Eq. \ref{eq:rate}.
