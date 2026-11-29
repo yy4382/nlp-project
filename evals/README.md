@@ -18,7 +18,7 @@ node evals/short-translation.ts --dry-run --context --relay
 node evals/iterate-translation.ts --dry-run
 ```
 
-短样例入口使用升级前的固定基线和早期候选。自动迭代入口可预览较早的 ¥5 复现方案；升级后的默认提示词不再是该方案所需的基线，因此此版本拒绝该方案的 `--execute` 和 `--resume`。它们都不会重跑本次验收。复现本轮真实结果所用的本地分批运行器、原始账本、盲评记录和论文工作区未随源码提交。[样例、评分表与历史入口](translation-cases/README.md)中也保留了早期方案与本轮不同的门槛。
+短样例入口使用升级前的固定基线和早期候选。自动迭代入口可预览较早的 ¥5 复现方案；历史方案已归档，即使回滚提示词也不能执行其 `--execute` 和 `--resume`。它们都不会重跑本次验收。复现本轮真实结果所用的本地分批运行器、原始账本、盲评记录和论文工作区未随源码提交。[样例、评分表与历史入口](translation-cases/README.md)中也保留了早期方案与本轮不同的门槛。
 
 已有本地任务可直接复算整篇检查。将参数替换为含 `job.json`、`activity.jsonl` 与 `output/` 的实际任务目录；系统需有 Python 3 和 Poppler 的 `pdftotext`、`pdfinfo`。复核不调用模型：
 

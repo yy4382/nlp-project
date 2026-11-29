@@ -62,6 +62,8 @@ python3 evals/grade.py local/prompt-eval/end-to-end/*
 
 重新运行完整试验时，可分别执行以下命令。
 
+以下是当时使用的历史命令。当前整篇试验脚本仅供模块复用，该独立付费入口已停用。
+
 ```bash
 node --env-file=.env evals/paper-translation.ts baseline 2
 node --env-file=.env evals/paper-translation.ts portable-fonts 2

@@ -4,14 +4,10 @@
 import { randomInt, randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { saveJson } from '../src/workspace.ts'
 import { gradeShort, type Grade } from './iteration-grading.ts'
-import { gluDraftTrial } from './iteration-paper.ts'
-import { IterationState, IterationStop, withIterationState } from './iteration-state.ts'
-import { IterationTransport } from './iteration-transport.ts'
-import { makeIterationSuite, type TranslationCase } from './iterate-translation.ts'
-import { relay } from './short-translation.ts'
+import { IterationState, IterationStop } from './iteration-state.ts'
+import type { TranslationCase } from './iterate-translation.ts'
 import { trainingStateRule } from './translation-variants.ts'
 
 export const plan = {
@@ -114,35 +110,6 @@ export function decide(rows: Row[], baselineDrafts: Row[], draftKey: string, can
 }
 
 if (import.meta.main) {
-  const directory = fileURLToPath(new URL('../local/prompt-eval/iteration', import.meta.url))
-  try {
-    const result = await withIterationState(directory, async state => {
-      const config = state.get<{ baseline: { coordinator: string; translator: string } }>('config/workflow-continuation')
-      if (!config) throw new IterationStop('no-run', '没有可沿用的整篇初稿运行记录。')
-      const suite = await makeIterationSuite()
-      const baselineDrafts = ['baseline-draft', 'baseline-draft-confirm'].flatMap(batch =>
-        (state.get<Trial[]>(`batch/${batch}`) ?? []).map(trial => {
-          const row = state.get<{ repeat: number; status: string; assessment: { grade: Grade } }>(`score/${batch}/${trial.blindId}`)!
-          return { key: trial.key, repeat: trial.repeat, version: 'before', status: row.status, grade: row.assessment.grade }
-        }))
-      const unit = (state.spent('baseline-draft/') + state.spent('baseline-draft-confirm/')) / Math.max(1, baselineDrafts.length)
-      if (!state.get('explore/trials') && state.accounting().remaining < Math.ceil(unit * plan.draftRepeats * 1.25 + 300_000)) {
-        throw new IterationStop('budget-insufficient', '剩余额度不足以完成探索轮。')
-      }
-      const transport = new IterationTransport(state, process.env[relay.keyName] ?? '')
-      const value = await runDraftCandidate(state, {
-        suite: { draft: suite.workflowReplay!, regressions: [...suite.tune, ...suite.validation] },
-        baseline: config.baseline.translator, baselineDrafts,
-        translate: (id, test, prompt) => test.route === 'glu-draft'
-          ? state.job(id, () => gluDraftTrial(state.directory, id, { coordinator: config.baseline.coordinator, translator: prompt }, transport))
-          : transport.short(id, test.sample, prompt),
-      })
-      return { ...value, estimatedAccountingMicroCny: state.accounting() }
-    })
-    const { candidate: _candidate, ...summary } = result
-    console.log(JSON.stringify(summary, null, 2))
-  } catch (error) {
-    console.error(error instanceof IterationStop ? `${error.reason}: ${error.message}` : error)
-    process.exitCode = 1
-  }
+  console.error('此历史实验入口已停用。新实验请运行 node evals/iterate-translation.ts experiment --help。')
+  process.exitCode = 1
 }

@@ -5,9 +5,8 @@ import { fileURLToPath } from 'node:url'
 import { paperPrompts } from '../src/paper-prompts.ts'
 import { saveJson } from '../src/workspace.ts'
 import { gradeShort, validationCases, type Grade } from './iteration-grading.ts'
-import { withIterationState, IterationState, IterationStop } from './iteration-state.ts'
-import { IterationTransport } from './iteration-transport.ts'
-import { fullPapers, fullTrial, gluDraftTrial, gluWorkflowTrial, promoteTranslator, translatorFile } from './iteration-paper.ts'
+import { IterationState, IterationStop } from './iteration-state.ts'
+import { fullPapers } from './iteration-paper.ts'
 import { readShortCases, relay, type ShortSample } from './short-translation.ts'
 import { historicalBaselinePrompts, trainingStateRule } from './translation-variants.ts'
 import { experimentCli } from './translation-experiment.ts'
@@ -370,51 +369,20 @@ if (import.meta.main && process.argv[2] === 'experiment') {
 } else if (import.meta.main) {
   try {
     const [command = '--dry-run', ...args] = process.argv.slice(2)
-    if (!['--dry-run', '--execute', '--resume'].includes(command) || args.length > 2 || (args.length && args[0] !== '--max-rounds') || args.length === 1) {
-      throw new Error('用法：node evals/iterate-translation.ts --dry-run | --execute | --resume [--max-rounds N]')
+    if (command !== '--dry-run' || (args.length > 0 && (args.length !== 2 || args[0] !== '--max-rounds'))) {
+      throw new Error('历史入口仅支持 --dry-run [--max-rounds N]。新实验请运行 experiment --help。')
     }
     const limits = { ...defaults, maxRounds: args.length ? Number(args[1]) : defaults.maxRounds }
     if (!Number.isInteger(limits.maxRounds) || limits.maxRounds < 1 || limits.maxRounds > 20) throw new Error('轮次须为 1–20 的整数。')
     const historicalBaselineActive = paperPrompts.translator === historicalBaselinePrompts.translator
-    if (command !== '--dry-run' && !historicalBaselineActive) {
-      throw new IterationStop('historical-baseline-only', '该入口只适用于规则升级前的历史基线。当前版本仅支持离线预览；新一轮需登记新的样例、候选及预算。')
-    }
     const suite = await makeIterationSuite()
     const identity = hash(JSON.stringify(await Promise.all(policyFiles.map(file => readFile(new URL(file, import.meta.url)).then(hash)))))
-    if (command === '--dry-run') {
-      console.log(JSON.stringify({ mode: 'dry-run', provider: 'apikey-fan', model: relay.model,
-        limits, sent: 0, historicalBaselineActive, historicalBudgetCny: 5, openingCommitmentCny: approvedBudget.opening / 1_000_000,
-        reproduction: [suite.replay.key, suite.workflowReplay?.key].filter(Boolean),
-        adjustmentRegressions: suite.tune.map(test => test.key),
-        validationCases: suite.validation.map(test => test.key), finalHoldoutCount: 6,
-        fullPapers, state: directory, policySha256: identity }, null, 2))
-    } else {
-      const result = await withIterationState(directory, async state => {
-        const saved = state.get<{ baseline: Baseline; limits: Limits }>('config')
-        const baseline = { ...paperPrompts, sourceHash: hash(await readFile(translatorFile)) }
-        if (saved && baseline.sourceHash !== saved.baseline.sourceHash && !state.get('finished') && !state.get('frozen')) {
-          throw new IterationStop('source-changed', '默认提示词源文件已改变。')
-        }
-        const transport = new IterationTransport(state, process.env[relay.keyName] ?? '')
-        return runIteration(state, {
-          baseline, suite, identity, mode: 'relay', resume: command === '--resume', limits: args.length ? limits : saved?.limits ?? limits,
-          translate: (id, test, prompt) => {
-            if (test.route === 'glu-draft') {
-              return state.job(id, () => gluDraftTrial(state.directory, id, { coordinator: saved?.baseline.coordinator ?? baseline.coordinator, translator: prompt }, transport))
-            }
-            if (test.route === 'glu-workflow') {
-              return state.job(id, () => gluWorkflowTrial(state.directory, id, { coordinator: saved?.baseline.coordinator ?? baseline.coordinator, translator: prompt }, transport))
-            }
-            return test.route === 'pi' ? transport.replay(id, test.sample, prompt) : transport.short(id, test.sample, prompt)
-          },
-          full: (id, paper, prompts) => fullTrial(state.directory, id, paper, prompts, transport),
-          promote: promoteTranslator,
-        })
-      })
-      const { prompts: _prompts, rounds, diagnostics: _diagnostics, ...status } = result
-      console.log(JSON.stringify({ ...status, rounds: rounds.length, report: join(directory, 'report.json') }, null, 2))
-      if (!result.final) process.exitCode = 1
-    }
+    console.log(JSON.stringify({ mode: 'dry-run', provider: 'apikey-fan', model: relay.model,
+      limits, sent: 0, historicalBaselineActive, historicalBudgetCny: 5, openingCommitmentCny: approvedBudget.opening / 1_000_000,
+      reproduction: [suite.replay.key, suite.workflowReplay?.key].filter(Boolean),
+      adjustmentRegressions: suite.tune.map(test => test.key),
+      validationCases: suite.validation.map(test => test.key), finalHoldoutCount: 6,
+      fullPapers, state: directory, policySha256: identity }, null, 2))
   } catch (error) {
     console.error(error instanceof IterationStop || error instanceof Error ? error.message : '迭代执行失败。')
     process.exitCode = 1
