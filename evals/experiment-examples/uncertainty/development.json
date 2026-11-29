@@ -1,0 +1,66 @@
+[
+  {
+    "id": "coast-one",
+    "paper": "coastal-temperature",
+    "source": "inputs/coast-one.txt",
+    "sha256": "cc2ada64532447a0da6b515a2e2cdc3b1c3e7575dcc0005ff482dbfd32127f5e",
+    "glossary": {
+      "file": "inputs/coast-one-glossary.txt",
+      "sha256": "f69f1884cd71d57fcc59968afa95253df9a62ab2af91ce0617cd9bf7da34c161"
+    },
+    "checks": {
+      "qualification": [
+        {
+          "op": "contains",
+          "text": "不能证明因果"
+        }
+      ],
+      "measurement": [
+        {
+          "op": "contains",
+          "text": "12 个地点"
+        }
+      ]
+    }
+  },
+  {
+    "id": "coast-two",
+    "paper": "coastal-temperature",
+    "source": "inputs/coast-two.txt",
+    "sha256": "138d0e51feb239d8d6dd562154a5332cff21765581bdc4a54a0a4a742ab4b6ef",
+    "checks": {
+      "qualification": [
+        {
+          "op": "contains",
+          "text": "可能"
+        }
+      ],
+      "measurement": [
+        {
+          "op": "contains",
+          "text": "2 °C"
+        }
+      ]
+    }
+  },
+  {
+    "id": "plots",
+    "paper": "seedling-survival",
+    "source": "inputs/plots.txt",
+    "sha256": "ad6c5859fd3d13ca30e3737bec07df6772101100f27a5fc500f1559fb5663437",
+    "checks": {
+      "qualification": [
+        {
+          "op": "contains",
+          "text": "仍不确定"
+        }
+      ],
+      "measurement": [
+        {
+          "op": "contains",
+          "text": "4 周"
+        }
+      ]
+    }
+  }
+]

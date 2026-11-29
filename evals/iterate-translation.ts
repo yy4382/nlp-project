@@ -10,6 +10,7 @@ import { IterationTransport } from './iteration-transport.ts'
 import { fullPapers, fullTrial, gluDraftTrial, gluWorkflowTrial, promoteTranslator, translatorFile } from './iteration-paper.ts'
 import { readShortCases, relay, type ShortSample } from './short-translation.ts'
 import { historicalBaselinePrompts, trainingStateRule } from './translation-variants.ts'
+import { experimentCli } from './translation-experiment.ts'
 
 const directory = fileURLToPath(new URL('../local/prompt-eval/iteration', import.meta.url))
 // ¥0.0127296 + ¥0.027968 in context runs, plus two unknown attempts at ¥0.016384 each.
@@ -360,7 +361,13 @@ export async function runIteration(state: IterationState, options: IterationOpti
   }
 }
 
-if (import.meta.main) {
+if (import.meta.main && process.argv[2] === 'experiment') {
+  try { await experimentCli(process.argv.slice(3)) }
+  catch (error) {
+    console.error(error instanceof Error ? error.message : '实验执行失败。')
+    process.exitCode = 1
+  }
+} else if (import.meta.main) {
   try {
     const [command = '--dry-run', ...args] = process.argv.slice(2)
     if (!['--dry-run', '--execute', '--resume'].includes(command) || args.length > 2 || (args.length && args[0] !== '--max-rounds') || args.length === 1) {

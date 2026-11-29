@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { access, lstat, mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
-import { dirname, relative } from 'node:path'
+import { dirname, relative, sep } from 'node:path'
 import {
   createEditToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition,
   defineTool, detectSupportedImageMimeTypeFromFile,
@@ -10,13 +10,20 @@ import { glossaryPath } from './contracts.ts'
 import { hasErrorCode } from './errors.ts'
 import { insideExisting, insideWrite, within } from './workspace.ts'
 
-export function piFileTools(cwd: string) {
+export type PiFileScope = { read: readonly string[]; write: readonly string[] }
+
+export function piFileTools(cwd: string, scope?: PiFileScope) {
+  const localPath = (path: string) => relative(cwd, path).split(sep).join('/')
+
   function readable(path: string) {
-    return insideExisting(cwd, relative(cwd, path))
+    const file = localPath(path)
+    if (scope && !scope.read.includes(file)) throw new Error('该路径不在当前文件读取范围内。')
+    return insideExisting(cwd, file)
   }
 
   function writable(path: string) {
-    const file = relative(cwd, path)
+    const file = localPath(path)
+    if (scope && !scope.write.includes(file)) throw new Error('该路径不在当前文件写入范围内。')
     if (!file.startsWith('output/tex/') &&
       !file.startsWith('output/fragments/') && file !== 'output/layout-notes.md' && file !== glossaryPath) {
       throw new Error('该路径不在当前文件写入范围内。')
@@ -26,8 +33,11 @@ export function piFileTools(cwd: string) {
 
   async function makeDirectory(path: string) {
     // Pi calls mkdir before writeFile, so check the nearest existing ancestor first.
-    const file = relative(cwd, path)
+    const file = localPath(path)
     within(cwd, file)
+    if (scope && !scope.write.some(destination => destination.startsWith(`${file}/`))) {
+      throw new Error('该路径不在当前文件写入范围内。')
+    }
     try {
       await lstat(path)
     } catch (error) {

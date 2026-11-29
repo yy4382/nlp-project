@@ -13,6 +13,8 @@ export interface MeteredPaperModel {
   baseUrl: string
   token: string
   model: string
+  contextWindow?: number
+  maxOutputTokens?: number
 }
 
 export async function loadMeteredPaperModels(workspace: string, relay: MeteredPaperModel) {
@@ -27,7 +29,8 @@ export async function loadMeteredPaperModels(workspace: string, relay: MeteredPa
   })
   runtime.registerProvider('paper-eval', {
     api: 'openai-completions', baseUrl: relay.baseUrl, apiKey: relay.token,
-    models: [{ id: relay.model, name: relay.model, input: ['text'], reasoning: false, contextWindow: 262_144, maxTokens: 16_384,
+    models: [{ id: relay.model, name: relay.model, input: ['text'], reasoning: false,
+      contextWindow: relay.contextWindow ?? 262_144, maxTokens: relay.maxOutputTokens ?? 16_384,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
   })
   const model = runtime.getModel('paper-eval', relay.model)

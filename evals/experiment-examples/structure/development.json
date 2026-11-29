@@ -1,0 +1,50 @@
+[
+  {
+    "id": "queue",
+    "paper": "queue-latency",
+    "source": "inputs/queue.txt",
+    "sha256": "31a0d752909bdcb85e84d013c3c47af15098dcfe352a1c1678576ac115f1ce50",
+    "draft": {
+      "file": "inputs/queue-draft.txt",
+      "sha256": "2ec324ecac2c0bd2a6c76a347c70a4424d787be7c3a3d03cf73ef96eed311ffe"
+    },
+    "checks": {
+      "references": [
+        {
+          "op": "contains",
+          "text": "\\ref{fig:lat}"
+        }
+      ],
+      "terminology": [
+        {
+          "op": "contains",
+          "text": "尾延迟"
+        },
+        {
+          "op": "absent",
+          "text": "平均延迟"
+        }
+      ]
+    }
+  },
+  {
+    "id": "codec",
+    "paper": "codec-throughput",
+    "source": "inputs/codec.txt",
+    "sha256": "e138adee6ab506e257e2712b34b58300c82959ce5dcc1537456bf8bceab2df66",
+    "checks": {
+      "references": [
+        {
+          "op": "contains",
+          "text": "\\ref{eq:rate}"
+        }
+      ],
+      "terminology": [
+        {
+          "op": "contains",
+          "text": "吞吐量"
+        }
+      ]
+    }
+  }
+]

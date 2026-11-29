@@ -1,0 +1,42 @@
+[
+  {
+    "id": "water",
+    "paper": "stream-turbidity",
+    "source": "inputs/water.txt",
+    "sha256": "477fa2b6d83563b5289e5d9587ebc535c1afbc797f030efd88b6d64fcec47666",
+    "checks": {
+      "qualification": [
+        {
+          "op": "contains",
+          "text": "可能"
+        }
+      ],
+      "measurement": [
+        {
+          "op": "contains",
+          "text": "3 个单位"
+        }
+      ]
+    }
+  },
+  {
+    "id": "market",
+    "paper": "market-access",
+    "source": "inputs/market.txt",
+    "sha256": "9bab35d03d393fab6b70dbae3a6d090fa2271bb13843553b92d8b627865eaef1",
+    "checks": {
+      "qualification": [
+        {
+          "op": "contains",
+          "text": "未排除零效应"
+        }
+      ],
+      "measurement": [
+        {
+          "op": "contains",
+          "text": "8%"
+        }
+      ]
+    }
+  }
+]
