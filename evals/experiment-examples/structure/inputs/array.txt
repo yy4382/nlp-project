@@ -1,0 +1,1 @@
+Availability is reported in Table \ref{tab:avail}.

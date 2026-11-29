@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "id": "uncertainty",
+  "objective": "保留观测和试验结果在论文中限定的推理效力，并准确交代数字。",
+  "baseline": "baseline.txt",
+  "task": "读取 inputs/source/paper.txt，存在时可参考 inputs/source/glossary.txt 及 inputs/source/draft.txt。按系统提示词完成任务，只将完整译稿写入 output/fragments/translation.txt。",
+  "development": "development.json",
+  "holdout": {
+    "manifest": "holdout.json",
+    "sha256": "e575f9a85ba1c9e89969d35daf9348a59e1f67b07396a66180ec49f1250638cc"
+  },
+  "transport": {
+    "mode": "mock",
+    "model": "fixture-uncertainty-v1",
+    "tools": [
+      "read",
+      "write"
+    ],
+    "fixtures": "fixtures",
+    "costMicroCny": 12
+  },
+  "rubric": {
+    "mode": "checks",
+    "criteria": [
+      {
+        "id": "qualification",
+        "description": "保留推断范围，区分不能证明和已经否定。",
+        "weight": 2
+      },
+      {
+        "id": "measurement",
+        "description": "保留数量与单位。",
+        "weight": 1
+      }
+    ]
+  },
+  "repeats": {
+    "development": 2,
+    "holdout": 2
+  },
+  "budgetMicroCny": 5000,
+  "stop": {
+    "maxCandidates": 3,
+    "maxRequests": 100,
+    "developmentMinGain": 0.15,
+    "holdoutMinGain": 0.15,
+    "maxPaperRegression": 0
+  }
+}

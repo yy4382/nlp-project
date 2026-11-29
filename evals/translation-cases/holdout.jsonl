@@ -1,0 +1,6 @@
+{"id":"H01","format":"text","text":"The mixture weights were fitted on the calibration split. We carried those fitted values unchanged into the final evaluation; no fitting used the evaluation split."}
+{"id":"H02","format":"text","text":"Unlike the fixed cosine schedule, the gate opens at a trainable threshold. The architecture description does not specify what value the threshold will take."}
+{"id":"H03","format":"tex","text":"We keep the embeddings learned from the unlabeled corpus fixed and multiply them by a learnable scalar $s$. Only $s$ is updated during supervised training."}
+{"id":"H04","format":"text","text":"The decoder can produce this sequence, but the authors regard it as implausible in context. They do not rule out that it could be appropriate in a different context."}
+{"id":"H05","format":"tex","text":"As in \\citep{lee2020}, we use error on the validation set to select the checkpoint. The error falls from $12.4\\%$ to $11.9\\%$ relative to the baseline; this is a difference of 0.5 percentage points, not a 0.5 percent relative decrease."}
+{"id":"H06","format":"text","text":"The memory usage decreased for batches of 32 examples or fewer. We did not evaluate larger batches, so the same saving cannot be assumed there."}

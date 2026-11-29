@@ -1,6 +1,11 @@
 # Paper Studio
 
-用 Pi Coding Agent 翻译论文并还原学术排版。主 Agent 调查来源、选择排版路线并检查产物。具体翻译由独立的 Pi 子 Agent 执行。主 Agent 可以按需委派术语研究。工作台显示委派、工具活动和产物。
+Paper Studio 把学术论文译成中文，生成可以和原文并排阅读的 PDF。相比按固定步骤抽取、翻译、回填 PDF 文本的程序，Paper Studio 用 Pi Coding Agent 根据每篇论文的来源和版式选择做法。
+
+- **有 TeX 源码时，沿用作者的排版。** 主 Agent 可以从 arXiv 下载与论文版本对应的 LaTeX 源文件、图片和样式文件，翻译正文后用原模板重新编译。中文段落可以自然换行、分页，公式、图表和交叉引用则沿用原稿结构，减少双栏文字提取时的串行和译文回填时的溢出。
+- **只有 PDF 时，也能重建排版。** 主 Agent 可以提取文字、字体和页面坐标，查找论文发表会议的官方模板，或依据原件重建 TeX。读者可以在工作台并排翻阅原文和译文，核对栏序、图表位置和分页。
+- **同一篇论文可以分工，也可以返修。** 遇到有歧义的术语，主 Agent 可以委派术语查证，让各段翻译共用一份带出处的词表。审校时发现漏译或误译，可以把具体段落退回原翻译会话修改。读者也可以在任务里继续会话，指出需要调整的地方。
+- **用对照实验迭代翻译提示词。** 团队可用实际的翻译子 Agent 比较候选提示词和当前版本，再用独立论文验收。[翻译质量评测](#翻译质量评测)
 
 ## 翻译流程
 
@@ -120,5 +125,11 @@ PAPER_AGENT_TEX_IMAGE=paper-studio-tex pnpm start
 主 Agent 可用 `spawn_subagent` 委派术语研究，并让翻译子 Agent 读取 `output/glossary.md`。有 DeepSeek 凭据时，它使用 Search API 查找中文资料，为推荐译法记录依据链接。翻译委派可以指定词表路径和待译范围。缺少搜索凭据或依据不足时，词条标记为待核验。搜索只发送术语查询，每次返回有效结果的请求按 ¥0.005 估算，计入任务费用。 [DeepSeek Search API 与计费](https://api-docs.deepseek.com/zh-cn/guides/search/#计费)
 
 任务详情从主、子 Agent 的 Pi 会话汇总 token、缓存命中率和费用。命中率按缓存读取 token 占总输入 token 的比例计算。直连 DeepSeek 时，按当前官方人民币单价和每次请求的北京时间计算峰谷费用。法定假日日历覆盖 2026 和 2027 年。其他服务商按 Pi 记录的美元金额换算，默认估算汇率为 7.2，可用 `PAPER_AGENT_USD_CNY_RATE` 设置。历史任务也按当前价目表估算。 [DeepSeek 人民币价目表](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [全国年节及纪念日放假办法](https://xzfg.moj.gov.cn/law/download?LawID=1737&type=pdf)
+
+## 翻译质量评测
+
+从仓库根目录运行 `node evals/iterate-translation.ts experiment --help` 查看实验命令。开发者登记论文、提示词、评分标准和预算，比较匿名译稿，再冻结候选并开启留出评测。两套离线样例可以直接演练完整流程。真实模型批次需要配置凭据并显式传入 `--allow-live`。日常翻译使用已发布的提示词。[实验运行指南](evals/experiment-examples/README.md)
+
+最近一次真实实验选取四篇论文的摘录。候选提示词在两篇开发论文上的得分由 0.925 升至 0.975。在另两篇留出论文上，两版均为 0.800，因此保留原提示词。留出每篇每版只译一次，结论限于本轮摘录。[实验数据与局限](report.md#正式对照原文未给出的备选措辞) · [早期实验与回滚指南](evals/README.md)
 
 [协作约定](AGENTS.md) · [课程报告草稿](report.md) · [Pi SDK](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/sdk.md) · [Pi 模型配置](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md)

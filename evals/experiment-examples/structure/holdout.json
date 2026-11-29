@@ -1,0 +1,46 @@
+[
+  {
+    "id": "array",
+    "paper": "array-reliability",
+    "source": "inputs/array.txt",
+    "sha256": "225a65d2bd966e47cc143d932018e0d917c35cbd294627e8b396770b8a0e6719",
+    "checks": {
+      "references": [
+        {
+          "op": "contains",
+          "text": "\\ref{tab:avail}"
+        }
+      ],
+      "terminology": [
+        {
+          "op": "contains",
+          "text": "可用性"
+        },
+        {
+          "op": "absent",
+          "text": "可靠性"
+        }
+      ]
+    }
+  },
+  {
+    "id": "beam",
+    "paper": "beamforming-gain",
+    "source": "inputs/beam.txt",
+    "sha256": "b7b39f8b3e4f9f07190f60aa70bf115a3d78dfd4b6d715967848b4de2492379c",
+    "checks": {
+      "references": [
+        {
+          "op": "contains",
+          "text": "\\ref{fig:gain}"
+        }
+      ],
+      "terminology": [
+        {
+          "op": "contains",
+          "text": "阵列增益"
+        }
+      ]
+    }
+  }
+]
