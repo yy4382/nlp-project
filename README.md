@@ -26,7 +26,7 @@ flowchart TD
 
 ## 用户快速开始
 
-需要 Node.js 22.19+ 和此私有仓库的访问权限。已用 GitHub CLI 登录的成员可以先运行 `gh auth setup-git` 配置 Git 凭据。使用默认模型翻译时，在启动终端中设置 `DEEPSEEK_API_KEY`。
+需要 Node.js 22.19+。使用默认模型翻译时，在启动终端中设置 `DEEPSEEK_API_KEY`。
 
 ```bash
 npx --yes --package=git+https://github.com/yy4382/nlp-project.git#main paper-translate
@@ -40,7 +40,7 @@ npx --yes --package=git+https://github.com/yy4382/nlp-project.git#main paper-tra
 
 ## 开发者快速开始
 
-使用 Node.js 22.19+ 和 pnpm 12.15.0。首次从私有仓库克隆时，先按上节配置 Git 凭据。
+使用 Node.js 22.19+ 和 pnpm 12.15.0。
 
 ```bash
 git clone https://github.com/yy4382/nlp-project.git
