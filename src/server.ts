@@ -171,11 +171,12 @@ export async function launchStudio({
     api.get('/jobs/:id', async (request, reply) => {
       const found = await findJob(jobParams.parse(request.params).id)
       if (!found) return reply.code(404).send({ error: '未找到任务。' })
+      const job = await present(found.job, found.directory)
       const [events, usage, sessionFile] = await Promise.all([
-        activity(found.directory), readJobUsage(found.directory, found.job.glossarySearchRequests),
+        activity(found.directory), readJobUsage(found.directory, job.glossarySearchRequests),
         findCoordinatorSession(found.directory),
       ])
-      return { ...await present(found.job, found.directory), activity: events, usage, canContinue: Boolean(sessionFile) }
+      return { ...job, activity: events, usage, canContinue: Boolean(sessionFile) }
     })
     api.get('/jobs/:id/pdf/:edition', async (request, reply) => {
       const { id, edition } = pdfParams.parse(request.params)

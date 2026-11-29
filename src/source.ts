@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
-import { basename, dirname, join, relative } from 'node:path'
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { gunzipSync } from 'node:zlib'
 import { load } from 'cheerio'
@@ -129,6 +129,19 @@ export async function unpack(bytes: Buffer, directory: string, formatHint: 'sour
   throw new Error('下载结果没有可识别的 TeX 源码。')
 }
 
+async function replaceEmptyDirectory(staging: string, target: string) {
+  // Windows cannot rename a directory over an existing empty directory.
+  if (process.platform !== 'win32') return rename(staging, target)
+
+  await rmdir(target)
+  try {
+    await rename(staging, target)
+  } catch (error) {
+    await mkdir(target, { recursive: true })
+    throw error
+  }
+}
+
 async function stagedArchive(cwd: string, directory: string, bytes: Buffer, role: 'source' | 'template') {
   const staging = join(cwd, 'inputs', randomUUID())
   await mkdir(staging)
@@ -136,7 +149,7 @@ async function stagedArchive(cwd: string, directory: string, bytes: Buffer, role
     await unpack(bytes, staging, role)
     const files = await listFiles(staging, '.')
     if (!files.some(file => /\.(tex|sty|cls)$/i.test(file))) throw new Error('归档未发现 TeX 源件。')
-    await rename(staging, directory)
+    await replaceEmptyDirectory(staging, directory)
     return files
   } finally {
     await rm(staging, { recursive: true, force: true })
@@ -251,7 +264,7 @@ export async function prepareTex(cwd: string, kind: 'source' | 'template') {
   const staging = join(cwd, 'output', randomUUID())
   try {
     await cp(source, staging, { recursive: true, errorOnExist: true, force: false })
-    await rename(staging, target)
+    await replaceEmptyDirectory(staging, target)
   } finally {
     await rm(staging, { recursive: true, force: true })
   }
@@ -292,7 +305,7 @@ export async function runLatexmk(cwd: string, args: string[], compiler: TexCompi
     '-norc', '-latexoption=-no-shell-escape', ...args,
   ], signal, sourceDate)
   return {
-    pdf: jobName ? join('output/tex', buildDirectory, directory, jobName + '.pdf') : undefined,
+    pdf: jobName ? join('output/tex', buildDirectory, directory, jobName + '.pdf').replaceAll(sep, '/') : undefined,
     log: (stdout + stderr).slice(-2500),
   }
 }
@@ -316,7 +329,7 @@ export async function runXeLaTeX(cwd: string, args: string[], compiler: TexCompi
   const { stdout, stderr } = await runTex(cwd, tree, compiler, 'xelatex', ['-no-shell-escape', ...args], signal, sourceDate)
   const output = stdout.match(/^Output written on "?([^"\n]+\.pdf)"? \(/m)?.[1]
   return {
-    pdf: output ? join('output/tex', output) : undefined,
+    pdf: output ? join('output/tex', output).replaceAll(sep, '/') : undefined,
     log: (stdout + stderr).slice(-2500),
   }
 }
@@ -353,6 +366,8 @@ async function runTex(
         ...options,
         cwd: tree,
         env: {
+          SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR,
+          TEMP: scratch, TMP: scratch,
           PATH: compiler.path, LANG: process.env.LANG, LC_ALL: process.env.LC_ALL,
           TMPDIR: scratch, XDG_CACHE_HOME: scratch,
           TEXMFHOME: scratch, TEXMFVAR: scratch, TEXMFCONFIG: scratch, TEXMFCACHE: scratch,

@@ -74,7 +74,7 @@ export async function listFiles(root: string, folder: string) {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const path = join(directory, entry.name)
       if (entry.isDirectory()) await visit(path)
-      else if (entry.isFile()) files.push(relative(root, path))
+      else if (entry.isFile()) files.push(relative(root, path).replaceAll(sep, '/'))
     }
   }
   await visit(await insideExisting(root, folder))

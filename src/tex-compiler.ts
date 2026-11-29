@@ -30,17 +30,16 @@ async function texLiveDirectories() {
 export async function resolveTexCompiler(): Promise<TexCompiler | undefined> {
   const image = process.env.PAPER_AGENT_TEX_IMAGE
   if (image) return { kind: 'docker', image }
-  if (process.platform !== 'darwin' && process.platform !== 'linux') return
+  if (!['darwin', 'linux', 'win32'].includes(process.platform)) return
 
   const path = [...new Set([
     ...(process.env.PATH ?? '').split(delimiter).filter(dir => isAbsolute(dir)),
     ...(process.platform === 'darwin' ? ['/Library/TeX/texbin'] : []),
-    '/usr/local/bin', '/usr/bin', '/bin',
-    ...await texLiveDirectories(),
+    ...(process.platform === 'win32' ? [] : ['/usr/local/bin', '/usr/bin', '/bin', ...await texLiveDirectories()]),
   ])]
   async function find(command: string) {
     for (const dir of path) {
-      const file = join(dir, command)
+      const file = join(dir, process.platform === 'win32' ? command + '.exe' : command)
       if (await executable(file)) return file
     }
   }
