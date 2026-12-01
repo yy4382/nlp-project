@@ -25,7 +25,8 @@ function select(id: string) { window.location.hash = id }
 
 export function App() {
   const client = useQueryClient()
-  const workspaceQuery = useQuery({ queryKey: workspaceKey, queryFn: ({ signal }) => api.workspace(signal) })
+  // Workspace initialization can restore the browser's saved directory on the server.
+  const workspaceQuery = useQuery({ queryKey: workspaceKey, queryFn: api.workspace })
   const workspace = workspaceQuery.data?.workspace
   const [pickerOpen, setPickerOpen] = useState(false)
   const chosen = useSyncExternalStore(subscribeLocation, () => window.location.hash.slice(1))
@@ -64,6 +65,7 @@ export function App() {
   const continuation = useMutation({
     mutationFn: api.continueJob,
     onSuccess(job) {
+      stop.reset()
       const queryKey = ['job', workspace, job.id]
       client.setQueryData<JobDetail>(queryKey, current => current && {
         ...current, ...job, progress: job.progress, error: undefined, finishedAt: undefined,
@@ -72,14 +74,22 @@ export function App() {
       void client.invalidateQueries({ queryKey: ['jobs', workspace] })
     },
   })
+  const stop = useMutation({
+    mutationFn: api.stopJob,
+    onSuccess(_result, id) {
+      void client.invalidateQueries({ queryKey: ['job', workspace, id] })
+      void client.invalidateQueries({ queryKey: ['jobs', workspace] })
+    },
+  })
   const download = useMutation({ mutationFn: ({ id, path }: { id: string; path: string }) => api.download(id, path) })
-  const error = save.error ?? create.error ?? continuation.error ?? download.error ?? workspaceQuery.error ??
+  const error = save.error ?? create.error ?? continuation.error ?? stop.error ?? download.error ?? workspaceQuery.error ??
     (workspace && jobs.error) ?? (workspace && selected && detail.error)
-  const changingWorkspace = save.isPending || create.isPending || continuation.isPending || workspaceQuery.isPending
+  const changingWorkspace = save.isPending || create.isPending || continuation.isPending || stop.isPending || workspaceQuery.isPending
 
   function saveWorkspace(path: string | null) {
     create.reset()
     continuation.reset()
+    stop.reset()
     download.reset()
     save.mutate(path)
   }
@@ -168,7 +178,9 @@ export function App() {
         <Workflow />
       </section> : detail.data ? <JobDetailView key={detail.data.id} job={detail.data}
         continueJob={(id, prompt, onSuccess) => continuation.mutate({ id, prompt }, { onSuccess })}
-        continuing={continuation.isPending} download={(id, path) => download.mutate({ id, path })} /> : <p className="empty">{detail.isError ? '无法打开此任务。' : '正在加载任务…'}</p>}
+        continuing={continuation.isPending} stopJob={id => stop.mutate(id)}
+        stopping={stop.variables === detail.data.id && (stop.isPending || stop.isSuccess)}
+        download={(id, path) => download.mutate({ id, path })} /> : <p className="empty">{detail.isError ? '无法打开此任务。' : '正在加载任务…'}</p>}
     </main></div>
   </div>
 }
