@@ -1,4 +1,4 @@
-import { readFile, readdir, stat } from 'node:fs/promises'
+import { open, readFile, readdir, stat } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -7,7 +7,7 @@ import fastifyStatic from '@fastify/static'
 import { z } from 'zod'
 import { runJob, type JobContinuation } from './agent.ts'
 import { resolveTexCompiler } from './tex-compiler.ts'
-import { activitySchema, continueJobSchema, createJobSchema, finalPdfPath, jobSchema, selectWorkspaceSchema, type Job } from './contracts.ts'
+import { activitySchema, continueJobSchema, createJobSchema, finalPdfPath, glossaryPath, jobSchema, selectWorkspaceSchema, type Job } from './contracts.ts'
 import { errorMessage, hasErrorCode } from './errors.ts'
 import { httpUrl, paperInput, saveOriginalPdf } from './source.ts'
 import { readJobUsage } from './usage.ts'
@@ -31,6 +31,55 @@ async function activity(cwd: string) {
   return contents.split('\n').slice(0, -1).slice(-250).map(line => activitySchema.parse(JSON.parse(line)))
 }
 
+async function glossaryPreview(cwd: string) {
+  try {
+    const path = await insideExisting(cwd, glossaryPath)
+    if (!(await stat(path)).isFile()) return {}
+    const file = await open(path)
+    try {
+      const limit = 128 * 1024
+      const buffer = Buffer.alloc(limit + 1)
+      const { bytesRead } = await file.read(buffer)
+      return {
+        glossary: new TextDecoder().decode(buffer.subarray(0, Math.min(bytesRead, limit)), { stream: bytesRead > limit }),
+        glossaryTruncated: bytesRead > limit,
+      }
+    } finally {
+      await file.close()
+    }
+  } catch (error) {
+    if (hasErrorCode(error, 'ENOENT')) return {}
+    throw error
+  }
+}
+
+async function legacyPaperTitle(cwd: string) {
+  const candidates = [
+    ['inputs/pdf/metadata.txt', /^Title:[ \t]*(.+)$/m],
+    ['inputs/source/main.tex', /^\s*\\title\s*\{([^{}]+)\}/m],
+    ['inputs/source/ms.tex', /^\s*\\title\s*\{([^{}]+)\}/m],
+    ['inputs/source/paper.tex', /^\s*\\title\s*\{([^{}]+)\}/m],
+    [glossaryPath, /^#\s*《([^》\n]+)》/m],
+  ] as const
+  for (const [name, pattern] of candidates) {
+    try {
+      const path = await insideExisting(cwd, name)
+      if (!(await stat(path)).isFile()) continue
+      const file = await open(path)
+      try {
+        const buffer = Buffer.alloc(16 * 1024)
+        const { bytesRead } = await file.read(buffer)
+        const title = pattern.exec(buffer.toString('utf8', 0, bytesRead))?.[1].trim().replace(/\s+/g, ' ')
+        if (title && title.length <= 500) return title
+      } finally {
+        await file.close()
+      }
+    } catch {
+      // Older tasks may have only a subset of the original source files.
+    }
+  }
+}
+
 export type FrontendSetup = (app: FastifyInstance) => Promise<void>
 
 interface StudioOptions {
@@ -45,6 +94,7 @@ export async function launchStudio({
 }: StudioOptions = {}) {
   const launchDirectory = process.cwd()
   const active = new Set<string>()
+  const legacyTitles = new Map<string, string | undefined>()
   let selected = workspace === undefined ? null : await selectWorkspace(workspace, launchDirectory)
 
   const app = Fastify({ bodyLimit: 8192 })
@@ -69,6 +119,10 @@ export async function launchStudio({
     if (job.status === 'running' && !active.has(job.id)) {
       job = jobSchema.parse(await readJson(join(directory, 'job.json')))
       if (job.status === 'running' && !active.has(job.id)) job = { ...job, status: 'interrupted' }
+    }
+    if (!job.title && job.status !== 'running') {
+      if (!legacyTitles.has(directory)) legacyTitles.set(directory, await legacyPaperTitle(directory))
+      job = { ...job, title: legacyTitles.get(directory) }
     }
     return { ...job, finalPdf: finalPdfForJob(job) }
   }
@@ -159,7 +213,7 @@ export async function launchStudio({
         if (!sessionFile) return reply.code(409).send({ error: '该任务没有可继续的主 Agent 会话。' })
         const job: Job = {
           ...found.job, cwd: found.directory, status: 'running',
-          error: undefined, finishedAt: undefined, finalPdf: finalPdfForJob(found.job),
+          error: undefined, progress: undefined, finishedAt: undefined, finalPdf: finalPdfForJob(found.job),
         }
         await startJob(job, paperInput(job.input), root, { prompt, sessionFile })
         started = true
@@ -172,11 +226,11 @@ export async function launchStudio({
       const found = await findJob(jobParams.parse(request.params).id)
       if (!found) return reply.code(404).send({ error: '未找到任务。' })
       const job = await present(found.job, found.directory)
-      const [events, usage, sessionFile] = await Promise.all([
+      const [events, usage, sessionFile, glossary] = await Promise.all([
         activity(found.directory), readJobUsage(found.directory, job.glossarySearchRequests),
-        findCoordinatorSession(found.directory),
+        findCoordinatorSession(found.directory), glossaryPreview(found.directory),
       ])
-      return { ...job, activity: events, usage, canContinue: Boolean(sessionFile) }
+      return { ...job, ...glossary, activity: events, usage, canContinue: Boolean(sessionFile) }
     })
     api.get('/jobs/:id/pdf/:edition', async (request, reply) => {
       const { id, edition } = pdfParams.parse(request.params)

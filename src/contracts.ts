@@ -14,10 +14,16 @@ export type CreateJobInput = z.infer<typeof createJobSchema>
 export const subagentRoles = ['translator', 'terminology', 'worker'] as const
 export type SubagentRole = typeof subagentRoles[number]
 
+export const stages = ['source', 'terminology', 'translation', 'review', 'delivery'] as const
+export type Stage = typeof stages[number]
+export const stageLabels: Record<Stage, string> = {
+  source: '获取原稿', terminology: '术语查证', translation: '正文翻译', review: '审校排版', delivery: '编译交付',
+}
+
 export const activitySchema = z.object({
   at: z.iso.datetime(),
   agent: z.enum(['主 Agent', '术语子 Agent', '翻译子 Agent', '通用子 Agent', '系统']),
-  kind: z.enum(['start', 'tool', 'tool_done', 'delegate', 'done', 'completed', 'review', 'error']),
+  kind: z.enum(['start', 'progress', 'tool', 'tool_done', 'delegate', 'done', 'completed', 'review', 'error']),
   message: z.string(),
   detail: z.string().optional(),
   target: z.string().optional(),
@@ -30,11 +36,13 @@ export const finalPdfPath = 'output/paper-translated.pdf'
 export const jobSchema = z.object({
   id: z.uuid(),
   input: z.string(),
+  title: z.string().optional(),
   cwd: z.string(),
   status: z.enum(['running', 'completed', 'review', 'failed', 'interrupted']),
   createdAt: z.iso.datetime(),
   artifacts: z.array(z.string()),
   template: z.string().optional(),
+  progress: z.object({ stage: z.enum(stages), message: z.string(), visited: z.array(z.enum(stages)) }).optional(),
   models: z.object({ coordinator: z.string(), translator: z.string() }).optional(),
   summary: z.string().optional(),
   finalPdf: z.object({ status: z.literal('compiled'), path: z.literal(finalPdfPath) }).optional(),
@@ -59,6 +67,8 @@ export type JobUsage = z.infer<typeof jobUsageSchema>
 
 export const jobDetailSchema = jobSchema.extend({
   activity: z.array(activitySchema),
+  glossary: z.string().optional(),
+  glossaryTruncated: z.boolean().optional(),
   canContinue: z.boolean(),
   usage: jobUsageSchema.optional(),
 })

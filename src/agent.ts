@@ -6,7 +6,7 @@ import {
 } from '@earendil-works/pi-coding-agent'
 import { Type, type TProperties, type TObject, type Static } from 'typebox'
 import { z } from 'zod'
-import { glossaryPath, subagentRoles, type SubagentRole, type ActivityEntry, type Job } from './contracts.ts'
+import { glossaryPath, stages, stageLabels, subagentRoles, type SubagentRole, type ActivityEntry, type Job } from './contracts.ts'
 import { errorMessage, hasErrorCode } from './errors.ts'
 import { paperPrompts } from './paper-prompts.ts'
 import { piFileTools, type PiFileScope } from './pi-files.ts'
@@ -97,13 +97,13 @@ async function runSession({ cwd, role, folder, systemPrompt, sessionFile, sessio
   const abort = () => { void session.abort() }
   const targets = new Map<string, string>()
   const unsubscribe = session.subscribe(event => {
-    if (event.type === 'tool_execution_start') {
+    if (event.type === 'tool_execution_start' && event.toolName !== 'report_progress') {
       const args = fileToolNames.has(event.toolName) ? fileToolArgs.safeParse(event.args) : undefined
       const target = args?.success ? args.data.path : undefined
       if (target) targets.set(event.toolCallId, target)
       log(role, 'tool', event.toolName, undefined, target)
     }
-    if (event.type === 'tool_execution_end') {
+    if (event.type === 'tool_execution_end' && (event.toolName !== 'report_progress' || event.isError)) {
       const result = event.isError ? toolResultSchema.safeParse(event.result) : null
       const detail = result?.success ? result.data.content.flatMap(part => part.text ?? []).join(' ').slice(0, 800) : undefined
       log(role, event.isError ? 'error' : 'tool_done', event.toolName, detail, targets.get(event.toolCallId))
@@ -293,6 +293,25 @@ export async function runJob(
     }
 
     const tools = coordinatorTools(job, paper, await resolveTexCompiler(), !!metered, metered?.sourceDate)
+    if (!metered) tools.push(paperTool('set_paper_title', '记录论文标题',
+      'Save the original paper title verified from the source or the PDF, preserving its original language.', {
+        title: Type.String({ minLength: 1, maxLength: 500 }),
+      }, async ({ title }) => {
+        const normalized = title.trim().replace(/\s+/g, ' ')
+        if (!normalized) throw new Error('论文标题不能为空。')
+        job.title = normalized
+        await saveJson(join(cwd, 'job.json'), job)
+        return normalized
+      }))
+    if (!metered) tools.push(paperTool('report_progress', '汇报翻译进度',
+      'Report the current stage and a short Chinese update when beginning or revisiting a stage.', {
+        stage: Type.Union(stages.map(stage => Type.Literal(stage))), message: toolText,
+      }, async ({ stage, message }) => {
+        job.progress = { stage, message, visited: [...new Set([...(job.progress?.visited ?? []), stage])] }
+        await saveJson(join(cwd, 'job.json'), job)
+        log('主 Agent', 'progress', stageLabels[stage], message)
+        return '已记录'
+      }))
     tools.push(
       paperTool('spawn_subagent', '启动子 Agent', 'Delegate a task in an independent Pi session. Returns the agentId and its response.', {
         agent: Type.Union([
@@ -310,7 +329,8 @@ export async function runJob(
       }),
     )
     const { summary } = await runSession({
-      cwd, role: '主 Agent', folder: 'coordinator', systemPrompt: prompts.coordinator, model: models.lead, models, log, signal, metered: !!metered,
+      cwd, role: '主 Agent', folder: 'coordinator', systemPrompt: metered ? prompts.coordinator : prompts.coordinator +
+        '\n开始任务及切换阶段时调用 report_progress，用一句中文说明正在处理什么。跳过无需执行的阶段，返修时重新报告对应阶段。读到原稿题名时立即用 set_paper_title 记录，保留原文语言和副标题。', model: models.lead, models, log, signal, metered: !!metered,
       sessionFile: continuation?.sessionFile,
       message: scope?.message ?? continuation?.prompt ?? JSON.stringify({ paper, language: '简体中文', templateHint: job.template || null }),
       tools: restrict('coordinator', tools),

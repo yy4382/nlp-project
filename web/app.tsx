@@ -1,4 +1,4 @@
-import { useRef, useState, type SubmitEventHandler } from 'react'
+import { useRef, useState, useSyncExternalStore, type SubmitEventHandler } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import ArrowRightRegular from '@mingcute/react/core-regular/arrow-right'
 import DownRegular from '@mingcute/react/core-regular/down'
@@ -6,7 +6,10 @@ import FileRegular from '@mingcute/react/core-regular/file'
 import FolderRegular from '@mingcute/react/core-regular/folder'
 import type { JobDetail } from '../src/contracts.ts'
 import { api } from './api.ts'
-import { JobPanel } from './components/jobs.tsx'
+import Add from '@mingcute/react/core-regular/add'
+import Fullscreen from '@mingcute/react/core-regular/fullscreen'
+import { Workflow } from './components/workflow.tsx'
+import { JobDetailView, JobList } from './components/jobs.tsx'
 import { Popover } from '@base-ui/react/popover'
 import { Button } from './components/ui/button.tsx'
 import { Input } from './components/ui/input.tsx'
@@ -14,12 +17,19 @@ import { Input } from './components/ui/input.tsx'
 const workspaceKey = ['workspace']
 const jobRefreshMs = 2000
 
+function subscribeLocation(update: () => void) {
+  window.addEventListener('hashchange', update)
+  return () => window.removeEventListener('hashchange', update)
+}
+function select(id: string) { window.location.hash = id }
+
 export function App() {
   const client = useQueryClient()
   const workspaceQuery = useQuery({ queryKey: workspaceKey, queryFn: ({ signal }) => api.workspace(signal) })
   const workspace = workspaceQuery.data?.workspace
   const [pickerOpen, setPickerOpen] = useState(false)
-  const [chosen, select] = useState<string | null>(null)
+  const chosen = useSyncExternalStore(subscribeLocation, () => window.location.hash.slice(1))
+  const [screenError, setScreenError] = useState('')
   const workspaceInput = useRef<HTMLInputElement>(null)
   const jobs = useQuery({
     queryKey: ['jobs', workspace],
@@ -27,7 +37,7 @@ export function App() {
     enabled: Boolean(workspace),
     refetchInterval: jobRefreshMs,
   })
-  const selected = chosen ?? jobs.data?.[0]?.id ?? null
+  const selected = chosen === 'new' ? null : chosen || jobs.data?.[0]?.id || null
   const detail = useQuery({
     queryKey: ['job', workspace, selected],
     queryFn: ({ signal }) => selected ? api.job(selected, signal) : undefined,
@@ -37,7 +47,7 @@ export function App() {
   const save = useMutation({
     mutationFn: (path: string | null) => api.selectWorkspace(path),
     onSuccess(next, path) {
-      select(null)
+      select('new')
       client.setQueryData(workspaceKey, next)
       void client.invalidateQueries({ queryKey: ['jobs'] })
       setPickerOpen(path === null)
@@ -56,7 +66,7 @@ export function App() {
     onSuccess(job) {
       const queryKey = ['job', workspace, job.id]
       client.setQueryData<JobDetail>(queryKey, current => current && {
-        ...current, ...job, error: undefined, finishedAt: undefined,
+        ...current, ...job, progress: job.progress, error: undefined, finishedAt: undefined,
       })
       void client.invalidateQueries({ queryKey })
       void client.invalidateQueries({ queryKey: ['jobs', workspace] })
@@ -89,7 +99,12 @@ export function App() {
     }, { onSuccess: () => form.reset() })
   }
 
-  return <>
+  return <div className="studio">
+    <aside className="sidebar">
+      <Button className="new-task" onClick={() => select('new')}><Add size={17} />New task</Button>
+      <JobList jobs={jobs.data ?? []} selected={selected} select={select} loading={Boolean(workspace && jobs.isPending)} />
+    </aside>
+    <div className="surface">
     <header className="bar">
       <div className="bar-inner">
         <a className="brand" href="/" aria-label="Paper Studio 首页"><FileRegular size={22} aria-hidden="true" />Paper Studio</a>
@@ -118,12 +133,20 @@ export function App() {
             </Popover.Positioner>
           </Popover.Portal>
         </Popover.Root>
+        {document.fullscreenEnabled && <button className="fullscreen" aria-label="切换全屏" title="切换全屏" onClick={async () => {
+          try {
+            if (document.fullscreenElement) await document.exitFullscreen()
+            else await document.documentElement.requestFullscreen()
+            setScreenError('')
+          } catch { setScreenError('浏览器未能切换全屏。') }
+        }}><Fullscreen size={18} /></button>}
       </div>
     </header>
     <main>
       {error && !(pickerOpen && error === save.error) && <p className="notice" role="alert">{error.message}</p>}
-      <section className="composer" aria-labelledby="create-title">
-        <h1 id="create-title">论文翻译</h1>
+      {screenError && <p role="alert" className="notice">{screenError}</p>}
+      {!selected ? <section className="composer" aria-labelledby="create-title">
+        <h1 id="create-title">新建翻译任务</h1>
         <form id="task-form" onSubmit={handleCreate}>
           <label htmlFor="source">论文链接或 arXiv ID</label>
           <div className="source-line">
@@ -142,11 +165,10 @@ export function App() {
           </div>
           {workspaceQuery.data?.pdfCompilerConfigured === false && <p className="compiler-note">未检测到 TeX 编译环境，可交付 TeX 源码。</p>}
         </form>
-      </section>
-      <JobPanel workspace={workspace} jobs={workspace ? jobs.data ?? [] : []} selected={selected}
-        loading={Boolean(workspace && jobs.isPending)} detail={workspace && selected ? detail.data : undefined} select={select}
+        <Workflow />
+      </section> : detail.data ? <JobDetailView key={detail.data.id} job={detail.data}
         continueJob={(id, prompt, onSuccess) => continuation.mutate({ id, prompt }, { onSuccess })}
-        continuing={continuation.isPending} download={(id, path) => download.mutate({ id, path })} />
-    </main>
-  </>
+        continuing={continuation.isPending} download={(id, path) => download.mutate({ id, path })} /> : <p className="empty">{detail.isError ? '无法打开此任务。' : '正在加载任务…'}</p>}
+    </main></div>
+  </div>
 }

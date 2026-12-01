@@ -34,6 +34,8 @@ PDF 通过 Poppler 导出纯文本和带坐标的 XHTML，以及含页面、字�
 
 Node.js 22 的三项测试通过。独立的 Pi 主、子会话使用模拟模型服务，验证了委派、工具范围和产物交接。独立的 Chrome for Testing 验证了工作目录选择、任务活动、文件下载和重新加载后的任务记录。
 
+运行面板验收使用模拟模型驱动的 Pi 会话，检查了主 Agent 的阶段汇报、日志持久化和词表内容。另用临时任务和独立的 Chrome for Testing 验证了创建任务、运行中显示阶段与词表、全屏切换、结束后查看总结、历史记录切换、刷新恢复和 390 像素宽布局。此轮未进行付费翻译质量评测。
+
 来源工具验证了 Mixtral of Experts 同版本 arXiv 源包的 17 个文件与 TeX 工作副本，以及 13 页 PDF 的结构提取。非 arXiv 路线验证了 ACL Anthology 的 8 页 PDF、Crossref 候选会议和当前 ACL 官方模板的下载。这次模板下载用于验证工具，历史版式匹配仍待评测。 [arXiv 样例](https://arxiv.org/abs/2401.04088v1) · [ACL Anthology 样例](https://aclanthology.org/P02-1040/) · [ACL 官方模板](https://github.com/acl-org/acl-style-files)
 
 ## 4. 真实论文与提示词评测

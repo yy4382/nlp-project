@@ -261,6 +261,8 @@ test('the coordinator selects child tasks and can resume the original Pi transla
       return
     }
     const action = names.includes('spawn_subagent') ? [
+      { tool: 'set_paper_title', args: { title: 'An Academic Translation Test' } },
+      { tool: 'report_progress', args: { stage: 'source', message: '检查论文来源' } },
       { tool: 'fetch_arxiv_source', args: {} },
       { tool: 'spawn_subagent', args: { agent: 'translator', task: `翻译 ${file}，写入 ${translated}。` } },
       { tool: 'read', args: { path: translated } },
@@ -272,6 +274,7 @@ test('the coordinator selects child tasks and can resume the original Pi transla
       { tool: 'write', args: { path: 'output/layout-notes.md', content: '测试版式记录' } },
       { tool: 'write', args: { path: '../escaped.md', content: 'outside' } },
       { tool: 'write', args: { path: 'output/tex/link/nested/escaped.md', content: 'outside' } },
+      { tool: 'report_progress', args: { stage: 'review', message: '检查排版记录' } },
       { text: '译稿已保存。' },
     ][turns] : state.model === 'mock-translator' ? [
       ...(initial.includes(glossaryPath) ? [{ tool: 'read', args: { path: glossaryPath } }] : []),
@@ -384,6 +387,11 @@ test('the coordinator selects child tasks and can resume the original Pi transla
   }
   const { job, endpoint, detail } = await translatePaper()
   assert.equal(detail.status, 'review', JSON.stringify(detail))
+  assert.equal(detail.title, 'An Academic Translation Test')
+  assert.equal((await (await request('/api/jobs')).json())[0].title, detail.title)
+  assert.deepEqual(detail.progress, { stage: 'review', message: '检查排版记录', visited: ['source', 'review'] })
+  assert.equal(detail.glossary, glossaryText)
+  assert.ok(detail.activity.some(entry => entry.kind === 'progress' && entry.detail === '检查排版记录'))
   assert.ok(detail.usage)
   assert.equal(detail.usage.input, mockCalls.length * 100)
   assert.equal(detail.usage.output, mockCalls.length * 20)

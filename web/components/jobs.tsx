@@ -7,8 +7,11 @@ import DownloadRegular from '@mingcute/react/core-regular/download'
 import FileRegular from '@mingcute/react/core-regular/file'
 import LoadingRegular from '@mingcute/react/core-regular/loading'
 import SendPlaneRegular from '@mingcute/react/core-regular/send-plane'
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useMemo, useState } from 'react'
 import { glossaryPath, type Job, type JobDetail, type ActivityEntry, type JobUsage } from '../../src/contracts.ts'
+import Book from '@mingcute/react/core-regular/book-open-text'
+import { glossaryEntries, glossaryPitfalls } from '../lib/glossary.ts'
+import { Workflow } from './workflow.tsx'
 import { Badge } from './ui/badge.tsx'
 import { Button } from './ui/button.tsx'
 
@@ -20,6 +23,7 @@ const statusLabels: Record<Job['status'], string> = {
   interrupted: '已中断',
 }
 const toolLabels: Record<string, string | undefined> = {
+  set_paper_title: '记录论文标题',
   fetch_arxiv_source: '获取 arXiv TeX 源码',
   fetch_original_pdf: '下载原文 PDF',
   extract_paper_pdf: '提取 PDF 文本和坐标',
@@ -121,7 +125,7 @@ function Activity({ job }: { job: JobDetail }) {
         <div><span>{activityMessage(entry)}</span>
           <small className="event-meta">{roleNames[entry.agent]}{active && ' · 执行中'}</small>
           {entry.target && <code className="tool-target">{entry.target}</code>}
-          {entry.detail && entry.kind !== 'delegate' && <small className="tool-error">{entry.detail}</small>}
+          {entry.detail && entry.kind !== 'delegate' && <small className={entry.kind === 'error' ? 'tool-error' : 'event-meta'}>{entry.detail}</small>}
         </div>
         <time dateTime={entry.at}>{new Date(entry.at).toLocaleTimeString('en-GB')}</time>
       </li>
@@ -129,33 +133,30 @@ function Activity({ job }: { job: JobDetail }) {
   </ol> : <p className="empty">等待任务启动…</p>
 }
 
-interface JobPanelProps {
-  workspace: string | null | undefined
-  jobs: Job[]
-  selected: string | null
-  loading: boolean
-  detail: JobDetail | undefined
-  select: (id: string) => void
+interface JobActions {
   download: (id: string, path: string) => void
   continueJob: (id: string, prompt: string, onSuccess: () => void) => void
   continuing: boolean
 }
 
-type JobActions = Pick<JobPanelProps, 'continueJob' | 'continuing' | 'download'>
-
-function JobDetailView({ job, download, continueJob, continuing }: { job: JobDetail } & JobActions) {
+export function JobDetailView({ job, download, continueJob, continuing }: { job: JobDetail } & JobActions) {
   const [prompt, setPrompt] = useState('')
+  const terms = useMemo(() => glossaryEntries(job.glossary ?? ''), [job.glossary])
+  const pitfalls = useMemo(() => glossaryPitfalls(job.glossary ?? ''), [job.glossary])
+  const [showPitfalls, setShowPitfalls] = useState(false)
   const files = job.artifacts.filter(path => path !== job.finalPdf?.path)
   return <article id="job-detail" aria-label="任务详情">
-    <div className="detail-title"><h3>{job.input}</h3><Status status={job.status} /></div>
+    <div className="run-meta">任务记录 <code>#{job.id.slice(0, 8)}</code> · {createdDate.format(new Date(job.createdAt))}</div>
+    <div className="detail-title"><h1>{job.title ?? job.input}</h1><Status status={job.status} /></div>
     {job.error && <p className="notice">{job.error}</p>}
+    <Workflow job={job} />
     {job.finalPdf && <PdfActions job={job} />}
     {job.usage && <Usage usage={job.usage} />}
-    <Tabs.Root defaultValue="activity">
+    <div className="run-columns"><Tabs.Root className="panel run-data" defaultValue="activity">
       <Tabs.List className="tabs" aria-label="任务详情视图">
-        <Tabs.Tab value="activity">活动</Tabs.Tab>
-        <Tabs.Tab value="summary">总结</Tabs.Tab>
-        <Tabs.Tab value="files">文件</Tabs.Tab>
+        <Tabs.Tab value="activity">进展日志</Tabs.Tab>
+        <Tabs.Tab value="summary">任务总结</Tabs.Tab>
+        <Tabs.Tab value="files">交付文件</Tabs.Tab>
       </Tabs.List>
       <Tabs.Panel value="activity"><Activity job={job} /></Tabs.Panel>
       <Tabs.Panel value="summary">
@@ -171,6 +172,22 @@ function JobDetailView({ job, download, continueJob, continuing }: { job: JobDet
         </li>)}</ul>}
       </Tabs.Panel>
     </Tabs.Root>
+    <section className="panel glossary">
+      <div className="glossary-head"><h2><Book size={17} />论文词表</h2>
+        {terms.length > 0 && <span>{terms.length} 条</span>}
+        {files.includes(glossaryPath) && <button aria-label="下载完整词表" title="下载完整词表" onClick={() => download(job.id, glossaryPath)}><DownloadRegular size={17} /></button>}
+      </div>
+      {terms.length ? <div className="term-scroll" tabIndex={0} role="region" aria-label="浏览论文词条">
+        <table><thead><tr><th scope="col">原词</th><th scope="col">中文译法</th></tr></thead>
+          <tbody>{terms.map(({ term, translation, provisional }, index) => <tr key={index}><td lang="en">{term}</td><td>{translation}{provisional && <small className="provisional">待核验</small>}</td></tr>)}</tbody>
+        </table>
+      </div> : <p className="empty">{job.glossary ? '未识别到双语词条' : '暂无词条'}</p>}
+      {pitfalls && <details className="glossary-pitfalls" onToggle={event => setShowPitfalls(event.currentTarget.open)}>
+        <summary>翻译易错点</summary>
+        {showPitfalls && <Suspense fallback={<p className="empty">正在加载…</p>}><MarkdownSummary source={pitfalls} /></Suspense>}
+      </details>}
+      {job.glossaryTruncated && <p className="empty">仅显示预览范围内的词条。</p>}
+    </section></div>
     {job.canContinue && <form className="continue-job" onSubmit={event => {
       event.preventDefault()
       if (prompt.trim()) continueJob(job.id, prompt.trim(), () => setPrompt(''))
@@ -187,18 +204,18 @@ function JobDetailView({ job, download, continueJob, continuing }: { job: JobDet
 
 const createdDate = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
-export function JobPanel({ workspace, jobs, selected, detail, select, loading, ...actions }: JobPanelProps) {
-  return <section className="queue" aria-labelledby="tasks-title">
-    <div className="section-head"><h2 id="tasks-title">翻译任务</h2><span id="job-count">{jobs.length}</span></div>
-    {jobs.length || selected ? <div className="task-browser">
-      <nav id="jobs" aria-label="翻译任务列表">
-        {jobs.map(job => <button key={job.id} type="button" className="job-row" aria-current={selected === job.id ? 'true' : undefined}
-          title={job.input} onClick={() => select(job.id)}>
-          <span className="job-title">{job.input}</span>
-          <span className="row-meta"><time dateTime={job.createdAt}>{createdDate.format(new Date(job.createdAt))}</time><Status status={job.status} /></span>
-        </button>)}
-      </nav>
-      {detail ? <JobDetailView key={detail.id} job={detail} {...actions} /> : <p className="empty">正在加载任务…</p>}
-    </div> : <p className="empty">{loading ? '正在加载任务…' : workspace ? '此目录暂无任务。' : '选择工作目录以查看任务。'}</p>}
-  </section>
+export function JobList({ jobs, selected, select, loading }: {
+  jobs: Job[]; selected: string | null; select: (id: string) => void; loading: boolean
+}) {
+  return <>
+    <div className="section-head"><h2>运行历史</h2><span id="job-count">{jobs.length}</span></div>
+    <nav id="jobs" aria-label="翻译任务列表">
+      {jobs.map(job => <button key={job.id} type="button" className="job-row" aria-current={selected === job.id ? 'page' : undefined}
+        title={job.title ?? job.input} onClick={() => select(job.id)}>
+        <span className="job-title">{job.title ?? job.input}</span>
+        <span className="row-meta"><time dateTime={job.createdAt}>{createdDate.format(new Date(job.createdAt))}</time><Status status={job.status} /></span>
+      </button>)}
+      {!jobs.length && <p className="empty">{loading ? '正在加载任务…' : '暂无运行记录'}</p>}
+    </nav>
+  </>
 }
