@@ -5,9 +5,10 @@ import { fileURLToPath } from 'node:url'
 import Fastify, { type FastifyInstance } from 'fastify'
 import fastifyStatic from '@fastify/static'
 import { z } from 'zod'
-import { runJob, type JobContinuation } from './agent.ts'
+import { JobInterruptedError, runJob, type JobContinuation } from './agent.ts'
+import { resumeJobPrompt } from './paper-prompts.ts'
 import { resolveTexCompiler } from './tex-compiler.ts'
-import { activitySchema, continueJobSchema, createJobSchema, finalPdfPath, glossaryPath, jobSchema, selectWorkspaceSchema, type Job } from './contracts.ts'
+import { activitySchema, continueJobSchema, createJobSchema, draftPdfPath, finalPdfPath, glossaryPath, jobSchema, selectWorkspaceSchema, type Job } from './contracts.ts'
 import { errorMessage, hasErrorCode } from './errors.ts'
 import { httpUrl, paperInput, saveOriginalPdf } from './source.ts'
 import { readJobUsage } from './usage.ts'
@@ -15,7 +16,7 @@ import { findCoordinatorSession, insideExisting, makeJob, readJson, saveJson, se
 
 const jobParams = z.object({ id: z.uuid() })
 const artifactQuery = z.object({ path: z.string() })
-const pdfParams = jobParams.extend({ edition: z.enum(['original', 'translated']) })
+const pdfParams = jobParams.extend({ edition: z.enum(['original', 'translated', 'draft']) })
 const pdfQuery = z.object({ download: z.literal('1').optional() })
 
 function finalPdfForJob(job: Job): Job['finalPdf'] {
@@ -85,7 +86,7 @@ export type FrontendSetup = (app: FastifyInstance) => Promise<void>
 interface StudioOptions {
   port?: number
   workspace?: string
-  run?: (job: Job, paper: ReturnType<typeof paperInput>, workspace: string, continuation?: JobContinuation) => Promise<unknown>
+  run?: (job: Job, paper: ReturnType<typeof paperInput>, workspace: string, continuation?: JobContinuation, signal?: AbortSignal) => Promise<unknown>
   frontend?: false | FrontendSetup
 }
 
@@ -93,7 +94,7 @@ export async function launchStudio({
   port = 0, workspace, run = runJob, frontend,
 }: StudioOptions = {}) {
   const launchDirectory = process.cwd()
-  const active = new Set<string>()
+  const active = new Map<string, AbortController>()
   const legacyTitles = new Map<string, string | undefined>()
   let selected = workspace === undefined ? null : await selectWorkspace(workspace, launchDirectory)
 
@@ -116,9 +117,9 @@ export async function launchStudio({
   })
 
   async function present(job: Job, directory: string): Promise<Job> {
-    if (job.status === 'running' && !active.has(job.id)) {
+    if (job.status === 'running' && !active.has(directory)) {
       job = jobSchema.parse(await readJson(join(directory, 'job.json')))
-      if (job.status === 'running' && !active.has(job.id)) job = { ...job, status: 'interrupted' }
+      if (job.status === 'running' && !active.has(directory)) job = { ...job, status: 'interrupted' }
     }
     if (!job.title && job.status !== 'running') {
       if (!legacyTitles.has(directory)) legacyTitles.set(directory, await legacyPaperTitle(directory))
@@ -139,19 +140,30 @@ export async function launchStudio({
     return directory && data ? { directory, job: jobSchema.parse(data) } : null
   }
 
-  async function startJob(job: Job, paper: ReturnType<typeof paperInput>, root: string, continuation?: JobContinuation) {
-    active.add(job.id)
+  async function startJob(job: Job, paper: ReturnType<typeof paperInput>, root: string, continuation?: JobContinuation, resumeOnly = false) {
+    if (active.has(job.cwd)) throw Object.assign(new Error('任务正在运行。'), { statusCode: 409 })
+    const controller = new AbortController()
+    active.set(job.cwd, controller)
     try {
+      if (resumeOnly) {
+        const saved = jobSchema.parse(await readJson(join(job.cwd, 'job.json')))
+        // A job interrupted by a server exit can still have the on-disk status 'running'.
+        if (saved.status !== 'interrupted' && saved.status !== 'running') {
+          throw Object.assign(new Error('只有已中断的任务可以直接继续。'), { statusCode: 409 })
+        }
+      }
       if (continuation) await saveJson(join(job.cwd, 'job.json'), job)
     } catch (error) {
-      active.delete(job.id)
+      active.delete(job.cwd)
       throw error
     }
-    void Promise.resolve().then(() => run(job, paper, root, continuation)).catch(async error => {
-      job.status = 'failed'
-      job.error = errorMessage(error)
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(25 * 60_000)])
+    void Promise.resolve().then(() => run(job, paper, root, continuation, signal)).catch(async error => {
+      job.status = controller.signal.aborted ? 'interrupted' : 'failed'
+      job.error = errorMessage(controller.signal.aborted ? controller.signal.reason : error)
+      job.finishedAt = new Date().toISOString()
       await saveJson(join(job.cwd, 'job.json'), job)
-    }).finally(() => active.delete(job.id)).catch(error => console.error(errorMessage(error)))
+    }).finally(() => active.delete(job.cwd)).catch(error => console.error(errorMessage(error)))
   }
 
   const localOrigins: string[] = []
@@ -203,24 +215,27 @@ export async function launchStudio({
       const { id } = jobParams.parse(request.params)
       const { prompt } = continueJobSchema.parse(request.body)
       const root = activeWorkspace()
-      if (active.has(id)) return reply.code(409).send({ error: '任务正在运行。' })
-      active.add(id)
-      let started = false
-      try {
-        const found = await findJob(id, root)
-        if (!found) return reply.code(404).send({ error: '未找到任务。' })
-        const sessionFile = await findCoordinatorSession(found.directory)
-        if (!sessionFile) return reply.code(409).send({ error: '该任务没有可继续的主 Agent 会话。' })
-        const job: Job = {
-          ...found.job, cwd: found.directory, status: 'running',
-          error: undefined, progress: undefined, finishedAt: undefined, finalPdf: finalPdfForJob(found.job),
-        }
-        await startJob(job, paperInput(job.input), root, { prompt, sessionFile })
-        started = true
-        return reply.code(202).send(job)
-      } finally {
-        if (!started) active.delete(id)
+      const found = await findJob(id, root)
+      if (!found) return reply.code(404).send({ error: '未找到任务。' })
+      if (active.has(found.directory)) return reply.code(409).send({ error: '任务正在运行。' })
+      const sessionFile = await findCoordinatorSession(found.directory)
+      if (!sessionFile) return reply.code(409).send({ error: '该任务没有可继续的主 Agent 会话。' })
+      const resumeOnly = prompt === undefined
+      const progress = resumeOnly ? found.job.progress : undefined
+      const job: Job = {
+        ...found.job, cwd: found.directory, status: 'running',
+        error: undefined, progress, finishedAt: undefined, finalPdf: finalPdfForJob(found.job),
       }
+      await startJob(job, paperInput(job.input), root, { prompt: prompt ?? resumeJobPrompt(progress?.stage), sessionFile }, resumeOnly)
+      return reply.code(202).send(job)
+    })
+    api.post('/jobs/:id/stop', async (request, reply) => {
+      const found = await findJob(jobParams.parse(request.params).id)
+      if (!found) return reply.code(404).send({ error: '未找到任务。' })
+      const controller = active.get(found.directory)
+      if (!controller || found.job.status !== 'running') return reply.code(409).send({ error: '任务已结束。' })
+      controller.abort(new JobInterruptedError('已停止翻译。当前稿件和日志已保留。'))
+      return reply.code(202).send({ stopping: true })
     })
     api.get('/jobs/:id', async (request, reply) => {
       const found = await findJob(jobParams.parse(request.params).id)
@@ -238,12 +253,13 @@ export async function launchStudio({
       const found = await findJob(id)
       if (!found) return reply.code(404).send({ error: '未找到任务。' })
       const final = finalPdfForJob(found.job)
-      if (edition === 'translated' && !final) return reply.code(404).send({ error: '任务尚未生成最终 PDF。' })
-      const file = edition === 'translated' && final
-        ? await insideExisting(found.directory, final.path)
+      const compiled = edition === 'translated' ? final?.path : found.job.draftPdf && draftPdfPath
+      if (edition !== 'original' && !compiled) return reply.code(404).send({ error: '任务尚未生成所选 PDF。' })
+      const file = compiled && edition !== 'original'
+        ? await insideExisting(found.directory, compiled)
         : (await saveOriginalPdf(found.directory, paperInput(found.job.input).url)).file
       const info = await stat(file)
-      const name = edition === 'translated' ? 'paper-translated.pdf' : 'paper-original.pdf'
+      const name = `paper-${edition}.pdf`
       return reply.headers({
         'Content-Type': 'application/pdf',
         'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="${name}"`,

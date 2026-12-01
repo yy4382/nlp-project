@@ -18,18 +18,18 @@ async function request(path: string, { body, signal }: { body?: object; signal?:
   return response
 }
 
-async function selectWorkspace(path: string | null, signal?: AbortSignal) {
-  const state = workspaceSchema.parse(await (await request('/workspace', { body: { path }, signal })).json())
+async function selectWorkspace(path: string | null) {
+  const state = workspaceSchema.parse(await (await request('/workspace', { body: { path } })).json())
   if (state.workspace === null) localStorage.removeItem(workspaceKey)
   else localStorage.setItem(workspaceKey, state.workspace)
   return state
 }
 
 export const api = {
-  async workspace(signal?: AbortSignal) {
-    const state = workspaceSchema.parse(await (await request('/workspace', { signal })).json())
+  async workspace() {
+    const state = workspaceSchema.parse(await (await request('/workspace')).json())
     const saved = localStorage.getItem(workspaceKey)
-    return !state.workspace && saved ? selectWorkspace(saved, signal) : state
+    return !state.workspace && saved ? selectWorkspace(saved) : state
   },
   selectWorkspace,
   async jobs(signal?: AbortSignal) {
@@ -41,8 +41,11 @@ export const api = {
   async createJob(input: CreateJobInput) {
     return jobSchema.parse(await (await request('/jobs', { body: input })).json())
   },
-  async continueJob({ id, prompt }: { id: string; prompt: string }) {
+  async continueJob({ id, prompt }: { id: string; prompt?: string }) {
     return jobSchema.parse(await (await request('/jobs/' + id + '/continue', { body: { prompt } })).json())
+  },
+  async stopJob(id: string) {
+    await request('/jobs/' + id + '/stop', { body: {} })
   },
   async download(id: string, path: string) {
     const response = await request('/jobs/' + id + '/artifact?' + new URLSearchParams({ path }))

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { texWarningSummarySchema } from './tex-diagnostics.ts'
 
 export const workspaceSchema = z.object({
   workspace: z.string().nullable(),
@@ -8,7 +9,7 @@ export const workspaceSchema = z.object({
 export type WorkspaceState = z.infer<typeof workspaceSchema>
 export const selectWorkspaceSchema = z.object({ path: z.string().nullable() })
 export const createJobSchema = z.object({ source: z.string(), template: z.string().optional() })
-export const continueJobSchema = z.object({ prompt: z.string().trim().min(1).max(6000) })
+export const continueJobSchema = z.strictObject({ prompt: z.string().trim().min(1).max(6000).optional() }).default({})
 export type CreateJobInput = z.infer<typeof createJobSchema>
 
 export const subagentRoles = ['translator', 'terminology', 'worker'] as const
@@ -32,6 +33,7 @@ export type ActivityEntry = z.infer<typeof activitySchema>
 
 export const glossaryPath = 'output/glossary.md'
 export const finalPdfPath = 'output/paper-translated.pdf'
+export const draftPdfPath = 'output/.paper-draft.pdf'
 
 export const jobSchema = z.object({
   id: z.uuid(),
@@ -46,6 +48,7 @@ export const jobSchema = z.object({
   models: z.object({ coordinator: z.string(), translator: z.string() }).optional(),
   summary: z.string().optional(),
   finalPdf: z.object({ status: z.literal('compiled'), path: z.literal(finalPdfPath) }).optional(),
+  draftPdf: z.object({ sourcePath: z.string(), stamp: z.string(), diagnostics: texWarningSummarySchema.optional() }).optional(),
   error: z.string().optional(),
   delegated: z.number().optional(),
   glossarySearchRequests: z.number().int().nonnegative().optional(),

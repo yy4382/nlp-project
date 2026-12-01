@@ -12,7 +12,14 @@ import { insideExisting, insideWrite, within } from './workspace.ts'
 
 export type PiFileScope = { read: readonly string[]; write: readonly string[] }
 
-export function piFileTools(cwd: string, scope?: PiFileScope) {
+const writeLocations = `只允许在 output/tex/、output/fragments/ 下写稿件，或写 output/layout-notes.md 与 ${glossaryPath}；不要写 inputs/ 或 output/ 下的其他文件。`
+const pdfGuidance = 'read 无法读取 PDF 页面。请使用编译结果检查页数和警告，使用工作台 PDF 预览检查页面。'
+
+function guide<T extends { description: string; promptGuidelines?: string[] }>(tool: T, guidance: string, enabled: boolean): T {
+  return enabled ? { ...tool, description: `${tool.description}\n${guidance}`, promptGuidelines: [...(tool.promptGuidelines ?? []), guidance] } : tool
+}
+
+export function piFileTools(cwd: string, scope?: PiFileScope, textOnly = false) {
   const localPath = (path: string) => relative(cwd, path).split(sep).join('/')
 
   function readable(path: string) {
@@ -26,7 +33,7 @@ export function piFileTools(cwd: string, scope?: PiFileScope) {
     if (scope && !scope.write.includes(file)) throw new Error('该路径不在当前文件写入范围内。')
     if (!file.startsWith('output/tex/') &&
       !file.startsWith('output/fragments/') && file !== 'output/layout-notes.md' && file !== glossaryPath) {
-      throw new Error('该路径不在当前文件写入范围内。')
+      throw new Error('该路径不在当前文件写入范围内。' + (textOnly ? writeLocations : ''))
     }
     return file
   }
@@ -45,7 +52,10 @@ export function piFileTools(cwd: string, scope?: PiFileScope) {
       const parent = dirname(path)
       const allowed = file === 'output/tex' || file === 'output/fragments' ||
           file.startsWith('output/tex/') || file.startsWith('output/fragments/')
-      if (!allowed) throw error
+      if (!allowed) {
+        if (textOnly) throw new Error('该目录不在当前文件写入范围内。' + writeLocations)
+        throw error
+      }
       await makeDirectory(parent)
       await mkdir(await insideWrite(cwd, file), { recursive: true })
       return
@@ -61,22 +71,29 @@ export function piFileTools(cwd: string, scope?: PiFileScope) {
     await rename(temporary, destination)
   }
 
-  const read = defineTool(createReadToolDefinition(cwd, { operations: {
-    async access(path) { await access(await readable(path)) },
-    async readFile(path) { return readFile(await readable(path)) },
+  function readPath(path: string) {
+    if (textOnly && /\.pdf$/i.test(path)) {
+      throw new Error(pdfGuidance)
+    }
+    return readable(path)
+  }
+
+  const read = defineTool(guide(createReadToolDefinition(cwd, { operations: {
+    async access(path) { await access(await readPath(path)) },
+    async readFile(path) { return readFile(await readPath(path)) },
     async *createReadStream(path, { signal }) {
-      yield* createReadStream(await readable(path), { signal })
+      yield* createReadStream(await readPath(path), { signal })
     },
     async detectImageMimeType(path) {
-      return detectSupportedImageMimeTypeFromFile(await readable(path))
+      return detectSupportedImageMimeTypeFromFile(await readPath(path))
     },
-  } }))
-  const write = defineTool(createWriteToolDefinition(cwd, { operations: { mkdir: makeDirectory, writeFile: store } }))
-  const edit = defineTool(createEditToolDefinition(cwd, { operations: {
+  } }), pdfGuidance, textOnly))
+  const write = defineTool(guide(createWriteToolDefinition(cwd, { operations: { mkdir: makeDirectory, writeFile: store } }), writeLocations, textOnly))
+  const edit = defineTool(guide(createEditToolDefinition(cwd, { operations: {
     async access(path) { await access(await insideWrite(cwd, writable(path))) },
     async readFile(path) { return readFile(await insideWrite(cwd, writable(path))) },
     writeFile: store,
-  } }))
+  } }), writeLocations, textOnly))
 
   const ls = defineTool(createLsToolDefinition(cwd, { operations: {
     async exists(path) {

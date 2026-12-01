@@ -1,16 +1,17 @@
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { cp, mkdir, mkdtemp, open, readFile, readdir, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { gunzipSync } from 'node:zlib'
 import { load } from 'cheerio'
 import { z } from 'zod'
 import { errorMessage, hasErrorCode } from './errors.ts'
-import { finalPdfPath, type Job } from './contracts.ts'
+import { draftPdfPath, finalPdfPath, type Job } from './contracts.ts'
 import { unzipSync } from 'fflate'
 import * as tar from 'tar'
 import type { TexCompiler } from './tex-compiler.ts'
+import { texDiagnostics, texErrorHint } from './tex-diagnostics.ts'
 import { insideExisting, insideWrite, listFiles, within } from './workspace.ts'
 
 const exec = promisify(execFile)
@@ -277,7 +278,67 @@ const latexmkFlags = new Set([
   '-recorder', '-bibtex', '-bibtex-', '-bibtex-cond', '-version', '-help',
 ])
 
-export async function runLatexmk(cwd: string, args: string[], compiler: TexCompiler, signal?: AbortSignal, sourceDate?: number) {
+const texInput = /\.(?:tex|ltx|sty|cls|bib|bst|cfg|def|fd|clo|tikz|eps|png|jpe?g|svg)$/i
+
+export async function texInputState(cwd: string) {
+  const files = (await listFiles(cwd, 'output/tex')).filter(file => texInput.test(file))
+  const stamps = await Promise.all(files.map(async file => {
+    const { mtimeNs, ctimeNs, size } = await stat(await insideExisting(cwd, file), { bigint: true })
+    return { key: [file, mtimeNs.toString(), ctimeNs.toString(), size.toString()], mtime: mtimeNs }
+  }))
+  return {
+    stamp: createHash('sha256').update(JSON.stringify(stamps.map(file => file.key))).digest('hex'),
+    latest: stamps.reduce((latest, file) => file.mtime > latest ? file.mtime : latest, 0n),
+  }
+}
+
+function texFailure(errors: string[], fallback: string) {
+  const reason = errors.length ? errors.slice(0, 6).map(line => line.slice(0, 250)).join('\n') : fallback.slice(0, 750)
+  const hint = texErrorHint(reason)
+  return new Error(`TeX 编译失败。\n${reason}${hint ? '\n排查建议：' + hint : ''}`)
+}
+
+async function texResult(cwd: string, pdf: string | undefined, stdout: string, stderr: string, details: boolean) {
+  if (!details) return { log: (stdout + stderr).slice(-2500) }
+  const terminal = texDiagnostics(stdout + '\n' + stderr)
+  let finalLog: ReturnType<typeof texDiagnostics> | undefined
+  const logPath = pdf?.replace(/\.pdf$/i, '.log')
+  if (logPath) {
+    // latexmk may run multiple passes. Only the final log describes the PDF being delivered.
+    const text = await (async () => {
+      const tree = await insideExisting(cwd, 'output/tex')
+      const file = await open(await insideExisting(tree, relative('output/tex', logPath)))
+      try {
+        const info = await file.stat()
+        if (!info.isFile() || info.size > 2 * 1024 * 1024) return
+        return await file.readFile('utf8')
+      } finally {
+        await file.close()
+      }
+    })().catch(error => {
+      if (!hasErrorCode(error, 'ENOENT')) throw error
+    })
+    if (text !== undefined) finalLog = texDiagnostics(text)
+  }
+  const { errors, warnings, counts, outputLine, pages } = finalLog ?? terminal
+  if (errors.length) throw texFailure(errors, '')
+  const written = outputLine ?? terminal.outputLine
+  return {
+    pages: pages ?? terminal.pages,
+    diagnostics: { ...counts, ...(finalLog && logPath ? { logPath } : {}) },
+    log: [...warnings.slice(0, 10), ...(written ? [written] : [])]
+      .map(line => line.slice(0, 300)).join('\n').slice(0, 2000),
+  }
+}
+
+function studioTexFlags(args: string[]) {
+  return [
+    '-file-line-error', '-halt-on-error',
+    ...(args.some(arg => /^--?interaction(?:=|$)/.test(arg)) ? [] : ['-interaction=nonstopmode']),
+  ].filter(flag => !args.some(arg => arg.replace(/^--/, '-') === flag))
+}
+
+export async function runLatexmk(cwd: string, args: string[], compiler: TexCompiler, signal?: AbortSignal, sourceDate?: number, details = false) {
   const tree = await insideExisting(cwd, 'output/tex')
   const last = args.at(-1)
   const main = last && !last.startsWith('-') && /\.tex$/i.test(last) ? last : undefined
@@ -302,15 +363,13 @@ export async function runLatexmk(cwd: string, args: string[], compiler: TexCompi
   }
   if (main) await insideExisting(tree, main)
   const { stdout, stderr } = await runTex(cwd, tree, compiler, 'latexmk', [
-    '-norc', '-latexoption=-no-shell-escape', ...args,
-  ], signal, sourceDate)
-  return {
-    pdf: jobName ? join('output/tex', buildDirectory, directory, jobName + '.pdf').replaceAll(sep, '/') : undefined,
-    log: (stdout + stderr).slice(-2500),
-  }
+    '-norc', '-latexoption=-no-shell-escape', ...(details ? studioTexFlags(args) : []), ...args,
+  ], signal, sourceDate, details)
+  const pdf = jobName ? join('output/tex', buildDirectory, directory, jobName + '.pdf').replaceAll(sep, '/') : undefined
+  return { pdf, ...await texResult(cwd, pdf, stdout, stderr, details) }
 }
 
-export async function runXeLaTeX(cwd: string, args: string[], compiler: TexCompiler, signal?: AbortSignal, sourceDate?: number) {
+export async function runXeLaTeX(cwd: string, args: string[], compiler: TexCompiler, signal?: AbortSignal, sourceDate?: number, details = false) {
   const tree = await insideExisting(cwd, 'output/tex')
   const managedOptions = ['shell-escape', 'shell-restricted', 'enable-write18', 'cnf-line', 'output-driver']
   for (const [index, arg] of args.entries()) {
@@ -326,17 +385,17 @@ export async function runXeLaTeX(cwd: string, args: string[], compiler: TexCompi
       if (directory) await insideExisting(tree, directory)
     }
   }
-  const { stdout, stderr } = await runTex(cwd, tree, compiler, 'xelatex', ['-no-shell-escape', ...args], signal, sourceDate)
+  const { stdout, stderr } = await runTex(cwd, tree, compiler, 'xelatex', [
+    '-no-shell-escape', ...(details ? studioTexFlags(args) : []), ...args,
+  ], signal, sourceDate, details)
   const output = stdout.match(/^Output written on "?([^"\n]+\.pdf)"? \(/m)?.[1]
-  return {
-    pdf: output ? join('output/tex', output).replaceAll(sep, '/') : undefined,
-    log: (stdout + stderr).slice(-2500),
-  }
+  const pdf = output ? join('output/tex', output).replaceAll(sep, '/') : undefined
+  return { pdf, ...await texResult(cwd, pdf, stdout, stderr, details) }
 }
 
 async function runTex(
   cwd: string, tree: string, compiler: TexCompiler,
-  command: 'latexmk' | 'xelatex', args: string[], signal?: AbortSignal, sourceDate?: number,
+  command: 'latexmk' | 'xelatex', args: string[], signal?: AbortSignal, sourceDate?: number, details = false,
 ) {
   // A pinned date makes TeX logs and \today reproducible for metered evaluation replays.
   const date = sourceDate === undefined ? {} : { SOURCE_DATE_EPOCH: String(sourceDate), FORCE_SOURCE_DATE: '1' }
@@ -378,17 +437,36 @@ async function runTex(
       await rm(scratch, { recursive: true, force: true })
     }
   } catch (error) {
+    if (details) {
+      signal?.throwIfAborted()
+      const { stdout, stderr } = z.object({ stdout: z.string().optional(), stderr: z.string().optional() })
+        .parse(typeof error === 'object' && error !== null ? error : {})
+      const { errors } = texDiagnostics(`${stdout ?? ''}\n${stderr ?? ''}`)
+      throw texFailure(errors, stderr?.trim() || errorMessage(error))
+    }
     throw new Error('TeX 编译失败。' + errorMessage(error).slice(-1600))
   }
 }
 
-export async function publishTexPdf(cwd: string, path: string) {
+export async function compiledTexPdf(cwd: string, path: string) {
   const prefix = 'output/tex/'
   if (!path.startsWith(prefix) || !path.toLowerCase().endsWith('.pdf')) throw new Error('请选择 output/tex/ 下的 PDF。')
   const tree = await insideExisting(cwd, 'output/tex')
   const pdf = await insideExisting(tree, path.slice(prefix.length))
-  if (!(await readFile(pdf)).subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new Error('编译没有生成有效 PDF。')
-  const destination = await insideWrite(cwd, finalPdfPath)
+  const file = await open(pdf)
+  try {
+    const signature = Buffer.alloc(5)
+    if (!((await file.stat()).isFile()) || (await file.read(signature)).bytesRead !== signature.length ||
+      !signature.equals(Buffer.from('%PDF-'))) throw new Error('编译没有生成有效 PDF。')
+  } finally {
+    await file.close()
+  }
+  return pdf
+}
+
+async function copyPdf(cwd: string, path: string, target: string) {
+  const pdf = await compiledTexPdf(cwd, path)
+  const destination = await insideWrite(cwd, target)
   const staging = destination + '.' + randomUUID() + '.tmp'
   try {
     await cp(pdf, staging)
@@ -396,5 +474,13 @@ export async function publishTexPdf(cwd: string, path: string) {
   } finally {
     await rm(staging, { force: true })
   }
+}
+
+export async function saveDraftPdf(cwd: string, path: string) {
+  await copyPdf(cwd, path, draftPdfPath)
+}
+
+export async function publishTexPdf(cwd: string, path: string) {
+  await copyPdf(cwd, path, finalPdfPath)
   return { status: 'compiled', path: finalPdfPath } satisfies NonNullable<Job['finalPdf']>
 }

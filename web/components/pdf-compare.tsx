@@ -8,12 +8,11 @@ import { Document, Page, pdfjs } from 'react-pdf'
 import 'react-pdf/dist/Page/TextLayer.css'
 import { Button } from './ui/button.tsx'
 
-pdfjs.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url,
-).toString()
+const pdfjsAssets = `/assets/pdfjs-${pdfjs.version}`
+pdfjs.GlobalWorkerOptions.workerSrc = `${pdfjsAssets}/pdf.worker.min.mjs`
 
 const documentOptions = {
-  cMapUrl: `/assets/pdfjs-${pdfjs.version}/cmaps/`,
+  cMapUrl: `${pdfjsAssets}/cmaps/`,
   cMapPacked: true,
 }
 
@@ -50,15 +49,16 @@ function PdfPane({ label, url }: { label: string; url: string }) {
   </section>
 }
 
-export default function PdfCompare({ original, translated }: { original: string; translated?: string }) {
+export default function PdfCompare({ original, translated, draft }: { original?: string; translated?: string; draft?: string }) {
   return <>
     <div className="pdf-dialog-head">
       <Dialog.Title>论文 PDF</Dialog.Title>
       <Dialog.Close render={<Button variant="outline" />}><CloseRegular aria-hidden="true" />关闭</Dialog.Close>
     </div>
-    <div className={'pdf-comparison' + (translated ? ' comparing' : '')}>
-      <PdfPane label="原文" url={original} />
+    <div className={'pdf-comparison' + (original && translated ? ' comparing' : '')}>
+      {original && <PdfPane label="原文" url={original} />}
       {translated && <PdfPane label="译文" url={translated} />}
+      {draft && <PdfPane label="编译稿" url={draft} />}
     </div>
   </>
 }

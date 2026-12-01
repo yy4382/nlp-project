@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import { mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer, get as httpGet, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -79,11 +79,11 @@ interface ModelAction {
 
 const modelRequest = z.object({
   model: z.string(),
-  tools: z.array(z.object({ function: z.object({ name: z.string() }) })).optional(),
+  tools: z.array(z.object({ function: z.object({ name: z.string(), description: z.string().optional() }) })).optional(),
   messages: z.array(z.object({ role: z.string() }).passthrough()),
 })
 
-function sendTurn(response: ServerResponse, model: string, action?: ModelAction) {
+function sendTurn(response: ServerResponse, model: string, action?: ModelAction, inputTokens = 100) {
   const toolCall = action?.tool && { index: 0, id: 'call_' + action.tool, type: 'function',
     function: { name: action.tool, arguments: JSON.stringify(action.args) } }
   const event = (delta: object, finish_reason: string | null = null) => ({
@@ -98,7 +98,7 @@ function sendTurn(response: ServerResponse, model: string, action?: ModelAction)
     {
       ...event({}),
       choices: [],
-      usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, prompt_tokens_details: { cached_tokens: 40 } },
+      usage: { prompt_tokens: inputTokens, completion_tokens: 20, total_tokens: inputTokens + 20, prompt_tokens_details: { cached_tokens: 40 } },
     },
   ]) response.write('data: ' + JSON.stringify(frame) + '\n\n')
   response.end('data: [DONE]\n\n')
@@ -114,6 +114,9 @@ test('passes TeX arguments to both native compilers and only publishes the selec
   await writeFile(join(bin, 'xelatex'), [
     '#!/bin/sh',
     'printf "%s\\n" "$@" > xelatex-argv.txt',
+    'for arg do if [ "$arg" = "fault.tex" ]; then',
+    `  printf '%s\\n' './fault.tex:7: Package fontspec Error:' '(fontspec) The font "Test Missing" cannot be found.'; exit 1`,
+    'fi; done',
     'printf "%s\\n" "%PDF-1.7 xelatex fixture" > "agent draft.pdf"',
     `printf "%s\\n" 'Output written on "agent draft.pdf" (1 page).'`,
   ].join('\n'), { mode: 0o700 })
@@ -124,6 +127,9 @@ test('passes TeX arguments to both native compilers and only publishes the selec
     'command -v xelatex >/dev/null || exit 1',
     '[ -d "$TEXMFVAR" ] && [ "$TEXMFVAR" = "$TMPDIR" ] || exit 1',
     'printf "%s\\n" "%PDF-1.7" > nested/paper-translated.pdf',
+    `printf '%s\\n' 'LaTeX Warning: Reference example undefined.' 'Overfull \\hbox (100.0pt too wide)'`,
+    `printf '%s\\n' 'Overfull \\hbox (2.0pt too wide) in paragraph at lines 3--4' 'Underfull \\vbox (badness 10000)' 'Output written on paper-translated.xdv (2 pages).' > nested/paper-translated.log`,
+    `for arg do if [ "$arg" = "-f" ]; then printf '%s\\n' './main paper.tex:9: LaTeX Error: Missing \\begin{document}.' >> nested/paper-translated.log; fi; done`,
   ].join('\n'), { mode: 0o700 })
 
   const env = { PATH: process.env.PATH, PAPER_AGENT_TEX_IMAGE: process.env.PAPER_AGENT_TEX_IMAGE }
@@ -165,6 +171,16 @@ test('passes TeX arguments to both native compilers and only publishes the selec
   await assert.rejects(runXeLaTeX(root, ['--shell-escape', ...args], compiler), /由工作台管理/)
   await assert.rejects(runXeLaTeX(root, ['-output-driver=other', ...args], compiler), /由工作台管理/)
   await assert.rejects(runXeLaTeX(root, ['-jobname', '../outside', 'nested/main paper.tex'], compiler), /由工作台管理/)
+  await assert.rejects(runXeLaTeX(root, ['fault.tex'], compiler, undefined, undefined, true), /fault\.tex:7:[\s\S]+Test Missing/)
+  assert.equal((await runXeLaTeX(root, args, compiler, undefined, undefined, true)).pages, 1)
+  const checked = await runLatexmk(root, latexmkArgs, compiler, undefined, undefined, true)
+  assert.equal(checked.pages, 2)
+  assert.deepEqual(checked.diagnostics, { overfull: 1, underfull: 1, other: 0, logPath: 'output/tex/nested/paper-translated.log' })
+  assert.match(checked.log, /2\.0pt too wide/)
+  assert.doesNotMatch(checked.log, /100\.0pt|undefined/)
+  const checkedArgv = await readFile(join(root, 'output/tex/latexmk-argv.txt'), 'utf8')
+  assert.match(checkedArgv, /-file-line-error\n-halt-on-error\n-interaction=nonstopmode/)
+  await assert.rejects(runLatexmk(root, ['-f', ...latexmkArgs], compiler, undefined, undefined, true), /main paper\.tex:9:[\s\S]+makeatletter/)
 
   process.env.PAPER_AGENT_TEX_IMAGE = 'paper-studio-tex'
   assert.deepEqual(await resolveTexCompiler(), { kind: 'docker', image: 'paper-studio-tex' })
@@ -524,6 +540,178 @@ test('the application Pi profile and DeepSeek key take precedence over personal 
 })
 
 // Exercise the actual Windows executables; the POSIX argv fixture above is skipped on Windows.
+test('studio bounds rework, refuses a stale PDF, and can stop and resume a single task', { skip: process.platform === 'win32', timeout: 12_000 }, async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'studio-rework-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const workspace = await selectWorkspace(root)
+  const bin = join(root, 'bin')
+  await mkdir(bin)
+  const tex = 'output/tex/main.tex'
+  const pdf = 'output/tex/main.pdf'
+  await writeFile(join(bin, 'xelatex'), [
+    '#!/bin/sh',
+    "printf '%s\\n' '%PDF-1.7 revision fixture' > main.pdf",
+    "printf '%s\\n' 'Output written on main.pdf (1 page).'",
+    `printf '%s\\n' 'Underfull \\hbox (badness 1300)' 'Overfull \\hbox (12.0pt too wide)' 'Output written on main.pdf (1 page).' > main.log`,
+  ].join('\n'), { mode: 0o700 })
+  const signals = new EventEmitter()
+  const blocked = once(signals, 'blocked')
+  const disconnected = once(signals, 'disconnected')
+  let childTurns = 0
+  let loopTurns = 0
+  let largeTurns = 0
+  const resumeMessages: Array<{ prompt: string; previousResults: number }> = []
+  const model = createServer(async (request, response) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(chunk)
+    const state = modelRequest.parse(JSON.parse(Buffer.concat(chunks).toString()))
+    const source = JSON.stringify(state.messages.find(message => message.role === 'user')?.content)
+    const results = state.messages.filter(message => message.role === 'tool')
+    if (source.includes('cancel.pdf')) {
+      const prompt = JSON.stringify(state.messages.findLast(message => message.role === 'user')?.content)
+      if (prompt.includes('继续这个已中断的任务')) {
+        resumeMessages.push({ prompt, previousResults: results.length })
+        sendTurn(response, state.model, [
+          { tool: 'xelatex', args: { args: ['main.tex'] } },
+          { tool: 'publish_pdf', args: { path: pdf } },
+          { text: '已从保存的译稿继续并交付 PDF。' },
+        ][results.length - 2])
+      } else if (!results.length) {
+        sendTurn(response, state.model, { tool: 'write', args: { path: tex, content: 'saved translation' } })
+      } else if (results.length === 1) {
+        sendTurn(response, state.model, { tool: 'report_progress', args: { stage: 'review', message: '译稿已保存' } })
+      } else {
+        response.once('close', () => signals.emit('disconnected'))
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' }).flushHeaders()
+        signals.emit('blocked')
+      }
+      return
+    }
+    if (source.includes('loop.pdf')) {
+      loopTurns++
+      sendTurn(response, state.model, results.length % 2 === 0
+        ? { tool: 'xelatex', args: { args: ['main.tex'] } }
+        : { tool: 'read', args: { path: tex } })
+      return
+    }
+    if (source.includes('large.pdf')) {
+      const description = (name: string) => state.tools?.find(tool => tool.function.name === name)?.function.description
+      assert.match(description('write') ?? '', /output\/fragments\//)
+      assert.match(description('read') ?? '', /无法读取 PDF 页面/)
+      largeTurns++
+      sendTurn(response, state.model, [
+        { tool: 'write', args: { path: tex, content: 'substantial new translation' } },
+        { tool: 'xelatex', args: { args: ['main.tex'] } },
+        { tool: 'publish_pdf', args: { path: pdf } },
+        { text: '已编译并交付。' },
+      ][results.length], 3_100_000)
+      return
+    }
+    if (source.includes('repeat exact edit')) {
+      childTurns++
+      sendTurn(response, state.model, { tool: 'edit', args: { path: tex, edits: [{ oldText: 'absent', newText: 'retry' }] } })
+      return
+    }
+    sendTurn(response, state.model, [
+      { tool: 'spawn_subagent', args: { agent: 'translator', task: 'repeat exact edit' } },
+      { tool: 'xelatex', args: { args: ['main.tex'] } },
+      { tool: 'read', args: { path: pdf } },
+      { tool: 'edit', args: { path: tex, edits: [{ oldText: 'initial draft', newText: 'revised draft' }] } },
+      { tool: 'publish_pdf', args: { path: pdf } },
+      { text: '已检查编译稿。' },
+    ][results.length])
+  })
+  model.listen(0, '127.0.0.1')
+  await once(model, 'listening')
+  t.after(() => { model.closeAllConnections(); model.close() })
+  const address = model.address()
+  assert.ok(address && typeof address !== 'string')
+  const env = { PATH: [bin, process.env.PATH].join(delimiter), PAPER_AGENT_TEX_IMAGE: '',
+    PAPER_AGENT_COORDINATOR_MODEL: 'mock/paper', PAPER_AGENT_TRANSLATOR_MODEL: 'mock/paper' }
+  for (const [key, value] of Object.entries(env)) {
+    const previous = process.env[key]
+    process.env[key] = value
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous })
+  }
+  await mkdir(join(workspace, piProfilePath), { recursive: true })
+  await writeFile(join(workspace, piProfilePath, 'models.json'), JSON.stringify({ providers: { mock: {
+    baseUrl: `http://127.0.0.1:${address.port}/v1`, api: 'openai-completions', apiKey: 'mock', models: [{ id: 'paper' }],
+  } } }))
+  const studio = await launchStudio({ workspace, frontend: false, async run(job, paper, directory, continuation, signal) {
+    if (!continuation) await writeFile(join(job.cwd, tex), 'initial draft')
+    return runJob(job, paper, directory, continuation, signal)
+  } })
+  t.after(() => { studio.server.closeAllConnections(); return studio.close() })
+  const post = (path: string, body: object) => fetch(studio.url + path, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })
+  async function start(file: string) {
+    const res = await post('/api/jobs', { source: 'https://example.org/' + file })
+    assert.equal(res.status, 202)
+    return '/api/jobs/' + jobSchema.parse(await res.json()).id
+  }
+  async function wait(endpoint: string) {
+    for (let index = 0; index < 100; index++) {
+      const job = jobDetailSchema.parse(await (await fetch(studio.url + endpoint)).json())
+      if (job.status !== 'running') return job
+      await delay(40)
+    }
+    assert.fail('Expected the job to stop.')
+  }
+  const cancelling = await start('cancel.pdf')
+  await blocked
+  const revising = await start('review.pdf')
+  assert.equal((await post(cancelling + '/stop', {})).status, 202)
+  const cancelled = await wait(cancelling)
+  assert.equal(cancelled.status, 'interrupted', cancelled.error)
+  await disconnected
+  assert.equal(await readFile(join(cancelled.cwd, tex), 'utf8'), 'saved translation')
+  assert.equal(cancelled.canContinue, true)
+  assert.equal(cancelled.progress?.stage, 'review')
+  const coordinatorSessions = await readdir(join(cancelled.cwd, 'sessions/coordinator'))
+  // Older versions stopped by shutting down the workbench, leaving a running job on disk.
+  const record = join(cancelled.cwd, 'job.json')
+  await writeFile(record, JSON.stringify({ ...jobSchema.parse(JSON.parse(await readFile(record, 'utf8'))), status: 'running' }))
+  assert.equal((await post(cancelling + '/continue', { promtp: 'typo' })).status, 400)
+  const continued = await post(cancelling + '/continue', {})
+  assert.equal(continued.status, 202)
+  assert.equal(jobSchema.parse(await continued.json()).progress?.stage, 'review')
+  const completed = await wait(cancelling)
+  assert.equal(completed.status, 'completed', completed.error)
+  assert.equal(completed.id, cancelled.id)
+  assert.deepEqual(await readdir(join(completed.cwd, 'sessions/coordinator')), coordinatorSessions)
+  assert.equal(await readFile(join(completed.cwd, tex), 'utf8'), 'saved translation')
+  assert.deepEqual(resumeMessages.map(request => request.previousResults), [2, 3, 4])
+  assert.match(resumeMessages[0].prompt, /只修阻塞交付的问题/)
+  assert.equal((await fetch(studio.url + cancelling + '/continue', { method: 'POST' })).status, 409)
+  assert.match(await (await fetch(studio.url + cancelling + '/pdf/translated')).text(), /^%PDF-1\.7/)
+  const revised = await wait(revising)
+  assert.equal(revised.status, 'review', revised.error)
+  assert.equal(revised.finalPdf, undefined)
+  assert.equal(revised.draftPdf?.sourcePath, pdf)
+  assert.equal(childTurns, 3)
+  assert.ok(revised.activity.some(event => event.kind === 'review' && event.message.includes('连续 3 次编辑失败')))
+  assert.ok(revised.activity.some(event => event.message === 'publish_pdf' && event.detail?.includes('落后于 TeX')))
+  assert.ok(revised.activity.some(event => event.message === 'read' && event.detail?.includes('无法读取 PDF 页面')))
+  assert.match(await (await fetch(studio.url + revising + '/pdf/draft')).text(), /^%PDF-1\.7/)
+  assert.equal((await fetch(studio.url + revising + '/pdf/translated')).status, 404)
+  const loop = await wait(await start('loop.pdf'))
+  assert.equal(loop.status, 'review', loop.error)
+  assert.match(loop.error ?? '', /连续 6 轮重复操作.*xelatex.*read output\/tex\/main\.tex/)
+  assert.equal(loopTurns, 8)
+  assert.equal(loop.draftPdf?.sourcePath, pdf)
+  assert.equal(loop.finalPdf, undefined)
+
+  const large = await wait(await start('large.pdf'))
+  assert.equal(large.status, 'completed', large.error)
+  assert.equal(largeTurns, 4)
+  assert.equal(large.finalPdf?.path, finalPdfPath)
+  assert.deepEqual(large.draftPdf?.diagnostics, { overfull: 1, underfull: 1, other: 0, logPath: 'output/tex/main.log' })
+  assert.ok(large.activity.some(event => event.kind === 'tool_done' && event.message === 'xelatex' && event.detail?.includes('12.0pt too wide')))
+  assert.ok(large.activity.some(event => event.kind === 'tool_done' && event.message === 'publish_pdf' && event.detail?.includes('超宽 1 条')))
+  assert.equal(await readFile(join(large.cwd, tex), 'utf8'), 'substantial new translation')
+})
+
 test('Windows compiles and publishes a Chinese PDF using local TeX', { skip: process.platform !== 'win32' }, async t => {
   const compiler = await resolveTexCompiler()
   if (compiler?.kind !== 'local') return t.skip('Local TeX is not installed')

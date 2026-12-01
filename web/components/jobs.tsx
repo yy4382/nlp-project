@@ -74,15 +74,16 @@ const MarkdownSummary = lazy(() => import('./markdown-summary.tsx'))
 function PdfActions({ job }: { job: JobDetail }) {
   const endpoint = '/api/jobs/' + job.id + '/pdf/'
   const translated = job.finalPdf ? endpoint + 'translated' : undefined
+  const draft = !translated && job.draftPdf ? endpoint + 'draft' : undefined
   return <div className="pdf-actions">
     {translated && <a className="pdf-download" href={translated + '?download=1'} download><DownloadRegular size={16} aria-hidden="true" />下载最终 PDF</a>}
     <Dialog.Root>
-      <Dialog.Trigger render={<Button variant="outline" />}><FileRegular aria-hidden="true" />{translated ? '对比原文与译文' : '预览原文 PDF'}</Dialog.Trigger>
+      <Dialog.Trigger render={<Button variant="outline" />}><FileRegular aria-hidden="true" />{translated ? '对比原文与译文' : draft ? '预览最近编译稿' : '预览原文 PDF'}</Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Backdrop className="pdf-backdrop" />
         <Dialog.Popup className="pdf-dialog">
           <Suspense fallback={<><Dialog.Title>论文 PDF</Dialog.Title><p>正在加载阅读器…</p></>}>
-            <PdfCompare original={endpoint + 'original'} translated={translated} />
+            <PdfCompare original={draft ? undefined : endpoint + 'original'} translated={translated} draft={draft} />
           </Suspense>
         </Dialog.Popup>
       </Dialog.Portal>
@@ -135,11 +136,13 @@ function Activity({ job }: { job: JobDetail }) {
 
 interface JobActions {
   download: (id: string, path: string) => void
-  continueJob: (id: string, prompt: string, onSuccess: () => void) => void
+  continueJob: (id: string, prompt?: string, onSuccess?: () => void) => void
   continuing: boolean
+  stopJob: (id: string) => void
+  stopping: boolean
 }
 
-export function JobDetailView({ job, download, continueJob, continuing }: { job: JobDetail } & JobActions) {
+export function JobDetailView({ job, download, continueJob, continuing, stopJob, stopping }: { job: JobDetail } & JobActions) {
   const [prompt, setPrompt] = useState('')
   const terms = useMemo(() => glossaryEntries(job.glossary ?? ''), [job.glossary])
   const pitfalls = useMemo(() => glossaryPitfalls(job.glossary ?? ''), [job.glossary])
@@ -147,10 +150,15 @@ export function JobDetailView({ job, download, continueJob, continuing }: { job:
   const files = job.artifacts.filter(path => path !== job.finalPdf?.path)
   return <article id="job-detail" aria-label="任务详情">
     <div className="run-meta">任务记录 <code>#{job.id.slice(0, 8)}</code> · {createdDate.format(new Date(job.createdAt))}</div>
-    <div className="detail-title"><h1>{job.title ?? job.input}</h1><Status status={job.status} /></div>
+    <div className="detail-title"><h1>{job.title ?? job.input}</h1><Status status={job.status} />
+      {job.status === 'running' && <Button type="button" variant="outline" disabled={stopping}
+        onClick={() => stopJob(job.id)}>{stopping ? '正在停止…' : '停止任务'}</Button>}
+      {job.status === 'interrupted' && job.canContinue && <Button type="button" disabled={continuing}
+        onClick={() => continueJob(job.id)}>{continuing ? '正在继续…' : '继续任务'}</Button>}
+    </div>
     {job.error && <p className="notice">{job.error}</p>}
     <Workflow job={job} />
-    {job.finalPdf && <PdfActions job={job} />}
+    {(job.finalPdf || job.draftPdf) && <PdfActions job={job} />}
     {job.usage && <Usage usage={job.usage} />}
     <div className="run-columns"><Tabs.Root className="panel run-data" defaultValue="activity">
       <Tabs.List className="tabs" aria-label="任务详情视图">
@@ -164,7 +172,7 @@ export function JobDetailView({ job, download, continueJob, continuing }: { job:
       </Tabs.Panel>
       <Tabs.Panel value="files">
         <p className="path">{job.cwd}</p>
-        {!job.finalPdf && <PdfActions job={job} />}
+        {!job.finalPdf && !job.draftPdf && <PdfActions job={job} />}
         {files.length > 0 && <ul className="artifacts">{files.map(path => <li key={path}>
           <button title={path} onClick={() => download(job.id, path)}>
             <span>{path === glossaryPath ? '术语表' : path.replace(/^output\//, '')}</span><DownloadRegular size={16} aria-hidden="true" />
